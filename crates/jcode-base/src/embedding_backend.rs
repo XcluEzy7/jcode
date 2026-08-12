@@ -5,7 +5,7 @@
 //! bundled local all-MiniLM-L6-v2 ONNX model, reached directly via
 //! [`crate::embedding`]. This module introduces a small abstraction so the
 //! embedder can be swapped (e.g. a stronger local model, or a remote provider
-//! like OpenAI when the user has an embeddings-capable key) without the rest of
+//! like OpenAI or Synthetic when the user has an embeddings-capable key) without the rest of
 //! the memory system caring which one is active.
 //!
 //! Design invariants:
@@ -102,14 +102,16 @@ impl EmbeddingBackend for LocalOnnxBackend {
 ///
 /// Works against OpenAI proper and any OpenAI-compatible gateway that exposes
 /// the same schema (the `base_url` + `Authorization: Bearer` contract). The
-/// model id is stored as `"openai:<model>"` so its vectors never get compared
+/// model id is namespaced by provider so its vectors never get compared
 /// against local MiniLM vectors (different vector space): see the module
 /// invariants. OpenAI embeddings are L2-normalized by the API, so plain cosine
 /// over the returned vectors is correct.
 #[derive(Debug, Clone)]
 pub struct OpenAiEmbeddingBackend {
-    /// Stable `"openai:<model>"` identifier persisted on each MemoryEntry.
+    /// Stable provider/model identifier persisted on each MemoryEntry.
     model_id: String,
+    /// Provider label used in diagnostics, such as `OpenAI` or `Synthetic`.
+    provider_name: String,
     /// Bare model name sent in the request body (e.g. `text-embedding-3-small`).
     model: String,
     /// API base, no trailing slash, e.g. `https://api.openai.com/v1`.
@@ -144,6 +146,18 @@ impl OpenAiEmbeddingBackend {
         base_url: Option<String>,
         dim: Option<usize>,
     ) -> Self {
+        Self::new_with_namespace("openai", "OpenAI", model, api_key, base_url, dim)
+    }
+
+    pub fn new_with_namespace(
+        namespace: impl Into<String>,
+        provider_name: impl Into<String>,
+        model: impl Into<String>,
+        api_key: impl Into<String>,
+        base_url: Option<String>,
+        dim: Option<usize>,
+    ) -> Self {
+        let namespace = namespace.into();
         let model = model.into();
         let dim = dim.unwrap_or_else(|| default_openai_dim(&model));
         let base_url = base_url
@@ -151,7 +165,8 @@ impl OpenAiEmbeddingBackend {
             .filter(|b| !b.is_empty())
             .unwrap_or_else(|| OPENAI_EMBEDDINGS_BASE.to_string());
         Self {
-            model_id: format!("openai:{model}"),
+            model_id: format!("{namespace}:{model}"),
+            provider_name: provider_name.into(),
             model,
             base_url,
             api_key: api_key.into(),
@@ -172,6 +187,7 @@ impl OpenAiEmbeddingBackend {
         let url = format!("{}/embeddings", self.base_url);
         let api_key = self.api_key.clone();
         let model = self.model.clone();
+        let provider_name = self.provider_name.clone();
         let want = inputs.len();
         let expected_dim = self.dim;
 
@@ -195,7 +211,8 @@ impl OpenAiEmbeddingBackend {
                     let text = resp.text()?;
                     if !status.is_success() {
                         anyhow::bail!(
-                            "OpenAI embeddings request failed ({status}): {}",
+                            "{} embeddings request failed ({status}): {}",
+                            provider_name,
                             text.chars().take(400).collect::<String>()
                         );
                     }
@@ -207,12 +224,15 @@ impl OpenAiEmbeddingBackend {
                     Ok(data.into_iter().map(|d| d.embedding).collect())
                 })
                 .join()
-                .map_err(|_| anyhow::anyhow!("OpenAI embeddings worker thread panicked"))?
+                .map_err(|_| {
+                    anyhow::anyhow!("{} embeddings worker thread panicked", self.provider_name)
+                })?
         })?;
 
         if vectors.len() != want {
             anyhow::bail!(
-                "OpenAI embeddings returned {} vectors for {} inputs",
+                "{} embeddings returned {} vectors for {} inputs",
+                self.provider_name,
                 vectors.len(),
                 want
             );
@@ -223,7 +243,8 @@ impl OpenAiEmbeddingBackend {
             // Not fatal (cosine still works), but log so an index/dim mismatch is
             // visible rather than silently corrupting cross-model gating.
             crate::logging::warn(&format!(
-                "OpenAI embedding dim {} != configured {} for model {}",
+                "{} embedding dim {} != configured {} for model {}",
+                self.provider_name,
                 first.len(),
                 expected_dim,
                 self.model
@@ -256,7 +277,7 @@ impl EmbeddingBackend for OpenAiEmbeddingBackend {
     fn embed_raw(&self, text: &str) -> Result<Vec<f32>> {
         let mut out = self.embed_inputs(vec![text.to_string()])?;
         out.pop()
-            .ok_or_else(|| anyhow::anyhow!("OpenAI embeddings returned no vector"))
+            .ok_or_else(|| anyhow::anyhow!("{} embeddings returned no vector", self.provider_name))
     }
 
     fn embed_passages(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>> {
@@ -269,9 +290,9 @@ impl EmbeddingBackend for OpenAiEmbeddingBackend {
 
 /// Resolve the active embedding backend.
 ///
-/// Selects the OpenAI/openai-compatible remote backend when the user has
-/// opted in (`agents.memory_embedding_backend = "openai"`) AND an embeddings
-/// credential is resolvable; otherwise falls back to the always-available local
+/// Selects the OpenAI or Synthetic remote backend when the user has opted in
+/// (`agents.memory_embedding_backend = "openai"` or `"synthetic"`) AND an
+/// embeddings credential is resolvable; otherwise falls back to the always-available local
 /// ONNX backend. Selection is intentionally conservative: a misconfigured or
 /// keyless remote setting silently degrades to local rather than failing
 /// retrieval.
@@ -286,21 +307,54 @@ pub fn active_backend() -> Box<dyn EmbeddingBackend> {
 /// `None` when remote embeddings are not selected/available.
 pub fn openai_backend_from_config() -> Option<OpenAiEmbeddingBackend> {
     let agents = &crate::config::config().agents;
-    if !agents
-        .memory_embedding_backend
-        .eq_ignore_ascii_case("openai")
-    {
-        return None;
-    }
-    let api_key =
-        crate::provider_catalog::load_api_key_from_env_or_config("OPENAI_API_KEY", "openai.env")?;
+    let backend = agents.memory_embedding_backend.trim().to_ascii_lowercase();
+    let (
+        namespace,
+        provider_name,
+        api_key_env,
+        env_file,
+        default_model,
+        default_base_url,
+        default_dim,
+    ) = match backend.as_str() {
+        "openai" => (
+            "openai",
+            "OpenAI",
+            "OPENAI_API_KEY",
+            "openai.env",
+            DEFAULT_OPENAI_EMBEDDING_MODEL,
+            None,
+            None,
+        ),
+        "synthetic" => (
+            "synthetic",
+            "Synthetic",
+            "SYNTHETIC_API_KEY",
+            "synthetic.env",
+            crate::provider_catalog::SYNTHETIC_EMBEDDING_MODEL,
+            Some("https://api.synthetic.new/openai/v1"),
+            Some(crate::provider_catalog::SYNTHETIC_EMBEDDING_DIM),
+        ),
+        _ => return None,
+    };
+    let api_key = crate::provider_catalog::load_api_key_from_env_or_config(api_key_env, env_file)?;
     let model = agents
         .memory_embedding_model
         .clone()
-        .unwrap_or_else(|| DEFAULT_OPENAI_EMBEDDING_MODEL.to_string());
-    let base_url = agents.memory_embedding_base_url.clone();
-    let dim = agents.memory_embedding_dim;
-    Some(OpenAiEmbeddingBackend::new(model, api_key, base_url, dim))
+        .unwrap_or_else(|| default_model.to_string());
+    let base_url = agents
+        .memory_embedding_base_url
+        .clone()
+        .or_else(|| default_base_url.map(str::to_string));
+    let dim = agents.memory_embedding_dim.or(default_dim);
+    Some(OpenAiEmbeddingBackend::new_with_namespace(
+        namespace,
+        provider_name,
+        model,
+        api_key,
+        base_url,
+        dim,
+    ))
 }
 
 /// The model id (vector-space tag) of the currently active backend.
@@ -369,5 +423,27 @@ mod tests {
         let truncated =
             OpenAiEmbeddingBackend::new("text-embedding-3-large", "sk-x", None, Some(256));
         assert_eq!(truncated.dim(), 256);
+    }
+
+    #[test]
+    fn synthetic_backend_uses_its_own_vector_space_and_embedding_dimension() {
+        let backend = OpenAiEmbeddingBackend::new_with_namespace(
+            "synthetic",
+            "Synthetic",
+            "hf:nomic-ai/nomic-embed-text-v1.5",
+            "key",
+            Some("https://api.synthetic.new/openai/v1".to_string()),
+            Some(768),
+        );
+
+        assert_eq!(
+            backend.model_id(),
+            "synthetic:hf:nomic-ai/nomic-embed-text-v1.5"
+        );
+        assert_eq!(backend.dim(), 768);
+        assert_ne!(
+            backend.model_id(),
+            "openai:hf:nomic-ai/nomic-embed-text-v1.5"
+        );
     }
 }

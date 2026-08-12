@@ -125,6 +125,10 @@ fn synthetic_profile_static_models_and_context_limits_match_documentation() {
         openai_compatible_profile_context_limit("synthetic", "hf:Qwen/Qwen3.6-27B"),
         Some(256_000)
     );
+    assert_eq!(
+        openai_compatible_profile_context_limit("synthetic", "hf:openai/gpt-oss-120b"),
+        Some(128_000)
+    );
     assert!(openai_compatible_profile_model_is_listable(
         "synthetic",
         "syn:large:vision"

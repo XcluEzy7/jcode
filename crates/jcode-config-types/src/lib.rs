@@ -566,14 +566,17 @@ pub struct AgentsConfig {
     #[serde(default = "default_memory_rerank_min_agree")]
     pub memory_rerank_min_agree: usize,
     /// Which embedding backend memory dense-retrieval uses: `"local"` (bundled
-    /// all-MiniLM-L6-v2 ONNX, default, no network) or `"openai"` (remote
-    /// OpenAI/openai-compatible `/v1/embeddings`, opt-in, requires an
-    /// `OPENAI_API_KEY`). A keyless `"openai"` setting silently degrades to
-    /// local. Env override: `JCODE_MEMORY_EMBEDDING_BACKEND`.
+    /// all-MiniLM-L6-v2 ONNX, default, no network), `"openai"`, or
+    /// `"synthetic"` (remote OpenAI-compatible `/embeddings`, opt-in, using
+    /// `OPENAI_API_KEY` or `SYNTHETIC_API_KEY`). A keyless remote setting
+    /// silently degrades to local. Env override:
+    /// `JCODE_MEMORY_EMBEDDING_BACKEND`.
     #[serde(default = "default_memory_embedding_backend")]
     pub memory_embedding_backend: String,
-    /// OpenAI embedding model name when `memory_embedding_backend = "openai"`.
-    /// Unset = `text-embedding-3-small`. Env: `JCODE_MEMORY_EMBEDDING_MODEL`.
+    /// Embedding model name when `memory_embedding_backend` is remote. Unset =
+    /// `text-embedding-3-small` for OpenAI or
+    /// `hf:nomic-ai/nomic-embed-text-v1.5` for Synthetic. Env:
+    /// `JCODE_MEMORY_EMBEDDING_MODEL`.
     #[serde(default)]
     pub memory_embedding_model: Option<String>,
     /// Optional override for the embeddings API base URL (no trailing slash),

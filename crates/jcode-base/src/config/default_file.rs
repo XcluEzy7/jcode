@@ -445,9 +445,11 @@ swarm_max_concurrent_agents = 32
 # memory_rerank_min_agree = 2
 #
 # Embedding backend for memory dense-retrieval. "local" (default) uses the
-# bundled all-MiniLM-L6-v2 ONNX model (no network); "openai" uses a remote
-# OpenAI / OpenAI-compatible /v1/embeddings endpoint (requires OPENAI_API_KEY;
-# silently falls back to local when no key is found). Vectors from different
+# bundled all-MiniLM-L6-v2 ONNX model (no network); "openai" or "synthetic"
+# use a remote OpenAI-compatible /embeddings endpoint (requires the matching
+# API key; silently falls back to local when no key is found). Synthetic uses
+# the included hf:nomic-ai/nomic-embed-text-v1.5 model at 768 dimensions.
+# Vectors from different
 # models live in separate spaces and are never compared, so switching is safe.
 # Env override: JCODE_MEMORY_EMBEDDING_BACKEND
 # memory_embedding_backend = "local"

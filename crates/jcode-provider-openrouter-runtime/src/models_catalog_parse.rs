@@ -125,3 +125,29 @@ pub(crate) fn parse_model_pricing(value: Option<&Value>) -> ModelPricing {
             .and_then(value_as_pricing_string),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::parse_openai_compatible_models_response;
+
+    #[test]
+    fn parses_synthetic_chat_and_embedding_models_from_live_catalog() {
+        let models = parse_openai_compatible_models_response(
+            r#"{
+                "data": [
+                    {"id":"syn:large:text","created":1750000000},
+                    {"id":"hf:nomic-ai/nomic-embed-text-v1.5","owned_by":"Fireworks"}
+                ]
+            }"#,
+        )
+        .expect("Synthetic /models response should parse");
+
+        assert_eq!(models.len(), 2);
+        assert!(models.iter().any(|model| model.id == "syn:large:text"));
+        assert!(
+            models
+                .iter()
+                .any(|model| model.id == "hf:nomic-ai/nomic-embed-text-v1.5")
+        );
+    }
+}

@@ -3313,9 +3313,21 @@ fn collect_cli_model_names(
     let mut deduped = Vec::new();
     let mut seen = BTreeSet::new();
 
-    fn push_model(deduped: &mut Vec<String>, seen: &mut BTreeSet<String>, model: &str) {
+    fn push_model(
+        deduped: &mut Vec<String>,
+        seen: &mut BTreeSet<String>,
+        model: &str,
+        api_method: Option<&str>,
+    ) {
         let trimmed = model.trim();
-        if !crate::provider::is_listable_model_name(trimmed) {
+        let profile_listable = api_method
+            .and_then(|method| method.strip_prefix("openai-compatible:"))
+            .is_some_and(|profile_id| {
+                crate::provider_catalog::openai_compatible_profile_model_is_listable(
+                    profile_id, trimmed,
+                )
+            });
+        if !crate::provider::is_listable_model_name(trimmed) && !profile_listable {
             return;
         }
         if seen.insert(trimmed.to_string()) {
@@ -3324,17 +3336,27 @@ fn collect_cli_model_names(
     }
 
     for route in routes.iter().filter(|route| route.available) {
-        push_model(&mut deduped, &mut seen, &route.model);
+        push_model(
+            &mut deduped,
+            &mut seen,
+            &route.model,
+            Some(&route.api_method),
+        );
     }
 
     if deduped.is_empty() {
         for route in routes {
-            push_model(&mut deduped, &mut seen, &route.model);
+            push_model(
+                &mut deduped,
+                &mut seen,
+                &route.model,
+                Some(&route.api_method),
+            );
         }
     }
 
     for model in display_models {
-        push_model(&mut deduped, &mut seen, &model);
+        push_model(&mut deduped, &mut seen, &model, None);
     }
 
     deduped

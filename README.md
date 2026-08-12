@@ -514,9 +514,36 @@ You can also run `jcode login synthetic` to save the key in
 `~/.config/jcode/synthetic.env`. The provider uses Synthetic's documented
 `https://api.synthetic.new/openai/v1` endpoint, starts with `syn:large:text`,
 and exposes the `syn:small:text`, `syn:large:vision`, `syn:small:vision`, and
-documented `hf:` model aliases through the model picker. Vision aliases use the
-same chat-completions transport and support the normal jcode tools and streaming
-behavior.
+documented `hf:` model aliases through the model picker. `jcode --provider
+synthetic model --json` refreshes and queries Synthetic's live `/models` catalog,
+including newly available models, while retaining a startup fallback when the
+network is unavailable. Vision aliases use the same chat-completions transport
+and support the normal jcode tools and streaming behavior.
+
+Synthetic subscription limits are available through the normal usage command:
+
+```bash
+jcode usage --json
+```
+
+This queries Synthetic's `/v2/quotas` endpoint and reports subscription requests,
+remaining renewal time, key status, and locally tracked spend when available.
+
+Synthetic's included `hf:nomic-ai/nomic-embed-text-v1.5` model can power memory
+dense retrieval without a separate embedding bill:
+
+```toml
+[agents]
+memory_embedding_backend = "synthetic"
+# Optional. This is the default for Synthetic.
+# memory_embedding_model = "hf:nomic-ai/nomic-embed-text-v1.5"
+# Optional. Synthetic's default embedding dimension is 768.
+# memory_embedding_dim = 768
+```
+
+The embedding backend uses `SYNTHETIC_API_KEY`, stores vectors in a separate
+`synthetic:<model>` space, and safely falls back to local MiniLM when the key is
+missing. Existing local and OpenAI vectors are never compared directly.
 
 #### MCP config files
 

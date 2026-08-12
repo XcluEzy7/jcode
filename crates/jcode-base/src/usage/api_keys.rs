@@ -99,7 +99,7 @@ pub(super) fn enqueue_api_key_usage_tasks(
         }
 
         let source_key = format!("openai-compatible:{}", profile.id);
-        let has_balance_api = matches!(profile.id, "deepseek" | "moonshotai");
+        let has_balance_api = matches!(profile.id, "deepseek" | "moonshotai" | "synthetic");
         // Only surface profiles jcode has actually used (or that expose a real
         // balance API); listing every configured-but-idle key is noise.
         let used_before = provider_activity::last_used_unix_secs(&source_key).is_some()
@@ -225,6 +225,27 @@ async fn fetch_compatible_profile_report(
                 }
             }
         }
+        "synthetic" => {
+            if let Some(api_key) = configured_key(profile.api_key_env, profile.env_file) {
+                match fetch_synthetic_quota(&api_key).await {
+                    Ok(limit) => {
+                        extra_info.push(("Key status".to_string(), "valid".to_string()));
+                        let mut report = ProviderUsage {
+                            provider_name: format!("{} (API key)", profile.display_name),
+                            limits: vec![limit],
+                            extra_info,
+                            ..Default::default()
+                        };
+                        push_local_spend(&mut report.extra_info, &source_key);
+                        attach_activity(&mut report, &source_key);
+                        return report;
+                    }
+                    Err(error) => {
+                        extra_info.push(("Quota".to_string(), format!("unavailable ({})", error)))
+                    }
+                }
+            }
+        }
         _ => {
             // No provider-specific balance API: do a free `GET /models` probe
             // against the profile's own endpoint so the key status is real
@@ -246,6 +267,81 @@ async fn fetch_compatible_profile_report(
     };
     attach_activity(&mut report, &source_key);
     report
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct SyntheticQuotaResponse {
+    subscription: SyntheticSubscriptionQuota,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct SyntheticSubscriptionQuota {
+    limit: f64,
+    requests: f64,
+    #[serde(rename = "renewsAt")]
+    renews_at: Option<String>,
+}
+
+async fn fetch_synthetic_quota(api_key: &str) -> Result<UsageLimit> {
+    let response = crate::provider::shared_http_client()
+        .get("https://api.synthetic.new/v2/quotas")
+        .header("Authorization", format!("Bearer {api_key}"))
+        .header("Accept", "application/json")
+        .timeout(HTTP_TIMEOUT)
+        .send()
+        .await
+        .context("quota request failed")?;
+
+    if !response.status().is_success() {
+        anyhow::bail!("HTTP {}", response.status());
+    }
+
+    let body = response.text().await.context("invalid quota response")?;
+    parse_synthetic_quota_response(&body)
+}
+
+fn parse_synthetic_quota_response(raw_body: &str) -> Result<UsageLimit> {
+    let quota: SyntheticQuotaResponse =
+        serde_json::from_str(raw_body).context("invalid quota response")?;
+    if !quota.subscription.limit.is_finite() || quota.subscription.limit <= 0.0 {
+        anyhow::bail!("quota response has no positive subscription limit");
+    }
+
+    Ok(UsageLimit {
+        name: "Subscription requests".to_string(),
+        usage_percent: usage_percent_from_used_limit(
+            quota.subscription.requests,
+            quota.subscription.limit,
+        ),
+        resets_at: quota.subscription.renews_at,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_synthetic_quota_response;
+
+    #[test]
+    fn synthetic_quota_maps_requests_to_subscription_usage() {
+        let limit = parse_synthetic_quota_response(
+            r#"{"subscription":{"limit":135,"requests":27,"renewsAt":"2026-09-21T14:36:14.288Z"}}"#,
+        )
+        .expect("quota response should parse");
+
+        assert_eq!(limit.name, "Subscription requests");
+        assert!((limit.usage_percent - 20.0).abs() < f32::EPSILON);
+        assert_eq!(limit.resets_at.as_deref(), Some("2026-09-21T14:36:14.288Z"));
+    }
+
+    #[test]
+    fn synthetic_quota_rejects_missing_positive_limit() {
+        let error = parse_synthetic_quota_response(
+            r#"{"subscription":{"limit":0,"requests":0,"renewsAt":null}}"#,
+        )
+        .expect_err("zero quota limits are not usable");
+
+        assert!(error.to_string().contains("positive subscription limit"));
+    }
 }
 
 /// DeepSeek exposes a real balance endpoint for plain API keys.

@@ -9,6 +9,8 @@ use std::collections::{HashMap, HashSet};
 pub const OPENAI_COMPAT_LOCAL_ENABLED_ENV: &str = "JCODE_OPENAI_COMPAT_LOCAL_ENABLED";
 pub const MINIMAX_CHINA_API_BASE: &str = "https://api.minimaxi.com/v1";
 pub const MINIMAX_CHINA_SETUP_URL: &str = "https://platform.minimaxi.com/docs/llms.txt";
+pub const SYNTHETIC_EMBEDDING_MODEL: &str = "hf:nomic-ai/nomic-embed-text-v1.5";
+pub const SYNTHETIC_EMBEDDING_DIM: usize = 768;
 
 pub fn api_base_uses_localhost(raw: &str) -> bool {
     let Ok(parsed) = url::Url::parse(raw) else {
@@ -591,8 +593,8 @@ pub fn openai_compatible_profile_context_limit(profile_id: &str, model: &str) ->
             "syn:small:text" | "hf:zai-org/glm-4.7-flash" => Some(192_000),
             "syn:small:vision"
             | "hf:qwen/qwen3.6-27b"
-            | "hf:nvidia/nvidia-nemotron-3-super-120b-a12b-nvfp4"
-            | "hf:openai/gpt-oss-120b" => Some(256_000),
+            | "hf:nvidia/nvidia-nemotron-3-super-120b-a12b-nvfp4" => Some(256_000),
+            "hf:openai/gpt-oss-120b" => Some(128_000),
             _ => None,
         },
         // DeepSeek V4 direct API models advertise a 1M token context window. The
