@@ -514,8 +514,8 @@ You can also run `jcode login synthetic` to save the key in
 `~/.config/jcode/synthetic.env`. The provider uses Synthetic's documented
 `https://api.synthetic.new/openai/v1` endpoint, starts with `syn:large:text`,
 and exposes the `syn:small:text`, `syn:large:vision`, `syn:small:vision`, and
-documented `hf:` model aliases through the model picker. `jcode --provider
-synthetic model --json` refreshes and queries Synthetic's live `/models` catalog,
+documented `hf:` model aliases through the model picker. `jcode model list
+--provider synthetic --json` refreshes and queries Synthetic's live `/models` catalog,
 including newly available models, while retaining a startup fallback when the
 network is unavailable. Vision aliases use the same chat-completions transport
 and support the normal jcode tools and streaming behavior.
