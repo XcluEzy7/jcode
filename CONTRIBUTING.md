@@ -2,6 +2,24 @@
 
 Thanks for contributing.
 
+## Developer setup and checks
+
+Developer tool versions are managed by `mise`, and repository workflows are exposed through
+`just`:
+
+```bash
+mise trust
+mise exec --locked -- just setup
+
+just check-fast   # fast edit-loop validation
+just test         # parallel Rust tests through nextest
+just quality      # pull-request quality gate
+just ci-full      # closest local reproduction of CI
+```
+
+Git hooks are managed by `prek` and delegate to the same `just` recipes. Jcode's coordinated
+self-development build and reload flow remains available through the native `selfdev` tools.
+
 ## Issues vs pull requests
 
 If the problem is easy for me to reproduce, please prefer opening a GitHub issue. A clear issue with reproduction steps, expected behavior, actual behavior, logs, screenshots, or traces is usually the fastest path to a fix.
