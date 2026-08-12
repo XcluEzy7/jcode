@@ -6,4 +6,3 @@ ci-full:
     just quality
     just test
     just test-doc
-

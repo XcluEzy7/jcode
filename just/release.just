@@ -3,4 +3,3 @@
 release-check:
     just ci-full
     just feature-check
-

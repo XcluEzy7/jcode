@@ -11,4 +11,3 @@ custom-doctor:
 
 custom-doctor-strict:
     @if [ -f customizations/customization.toml ]; then cargo run --quiet --bin jcode -- custom doctor --strict; else echo "customization framework is not present; skipping"; fi
-

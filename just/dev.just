@@ -5,4 +5,3 @@ dev-build *ARGS:
 
 dev-check *ARGS:
     scripts/dev_cargo.sh check --profile selfdev {{ARGS}}
-
