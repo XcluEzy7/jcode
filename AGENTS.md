@@ -50,27 +50,27 @@ your setup on a new machine, copy these files and re-login for OAuth providers.
 
 ### Core config files (`~/.jcode/`)
 
-- `config.toml` — all settings: keybindings, display preferences, provider
+- `config.toml`: all settings: keybindings, display preferences, provider
   options, agents/swarm config, websearch, safety, notifications, compaction,
   ambient, and launch hotkeys.
-- `mcp.json` — global MCP server definitions.
-- `memory/` — dense retrieval vectors and memory entries (optional to copy).
-- `openai-auth.json` — OpenAI OAuth tokens (machine-bound; re-login instead).
-- `auth-refresh-state.json` — token refresh state (machine-bound).
+- `mcp.json`: global MCP server definitions
+- `memory/`: dense retrieval vectors and memory entries (optional to copy)
+- `openai-auth.json`: OpenAI OAuth tokens (machine-bound; re-login instead)
+- `auth-refresh-state.json`: token refresh state (machine-bound)
 
 ### Credentials and UI state (`~/.config/jcode/`)
 
-- `synthetic.env` — Synthetic API key (created by `jcode login synthetic`).
-- `openai-compatible.env` — API keys for OpenAI-compatible providers.
-- `model_picker_favorites.json`, `model_picker_usage.json` — model picker
-  history and favorites.
-- `keybinding_proficiency.json`, `hotkey_usage.json` — usage telemetry.
+- `synthetic.env`: Synthetic API key (created by `jcode login synthetic`)
+- `openai-compatible.env`: API keys for OpenAI-compatible providers
+- `model_picker_favorites.json`, `model_picker_usage.json`: model picker
+  history and favorites
+- `keybinding_proficiency.json`, `hotkey_usage.json`: usage telemetry
 
 ### Project-local config (`.jcode/` in each repo)
 
-- `mcp.json` — project-specific MCP servers.
-- `skills/` — project-local skills.
-- `swarm-prompt.md` — custom swarm routing (if present).
+- `mcp.json`: project-specific MCP servers
+- `skills/`: project-local skills
+- `swarm-prompt.md`: custom swarm routing (if present)
 
 ### Synthetic provider setup
 
