@@ -3,15 +3,15 @@
 rules:
   artipacked:
     ignore:
-      - ci.yml:23
-      - ci.yml:337
-      - ci.yml:505
-      - ci.yml:525
-      - ci.yml:557
-      - ci.yml:573
-      - ci.yml:59
-      - ci.yml:590
-      - ci.yml:99
+      - ci.yml:25
+      - ci.yml:339
+      - ci.yml:507
+      - ci.yml:527
+      - ci.yml:559
+      - ci.yml:575
+      - ci.yml:61
+      - ci.yml:592
+      - ci.yml:101
       - discord-release.yml:27
       - freebsd-smoke.yml:36
       - ios-testflight.yml:26
@@ -38,14 +38,14 @@ rules:
     ignore:
       - ci.yml:1
       - ci.yml:18
-      - ci.yml:332
-      - ci.yml:500
-      - ci.yml:520
-      - ci.yml:54
-      - ci.yml:552
-      - ci.yml:568
-      - ci.yml:585
-      - ci.yml:67
+      - ci.yml:334
+      - ci.yml:502
+      - ci.yml:522
+      - ci.yml:56
+      - ci.yml:554
+      - ci.yml:570
+      - ci.yml:587
+      - ci.yml:69
       - freebsd-smoke.yml:31
       - ios-testflight.yml:1
       - ios-testflight.yml:21
@@ -68,31 +68,31 @@ rules:
       - release.yml:399
   unpinned-uses:
     ignore:
-      - ci.yml:105
-      - ci.yml:109
-      - ci.yml:120
-      - ci.yml:23
-      - ci.yml:29
-      - ci.yml:337
-      - ci.yml:343
-      - ci.yml:347
-      - ci.yml:351
-      - ci.yml:356
-      - ci.yml:359
-      - ci.yml:39
-      - ci.yml:465
-      - ci.yml:505
+      - ci.yml:107
+      - ci.yml:111
+      - ci.yml:122
+      - ci.yml:25
+      - ci.yml:31
+      - ci.yml:339
+      - ci.yml:345
+      - ci.yml:349
+      - ci.yml:353
+      - ci.yml:358
+      - ci.yml:361
+      - ci.yml:41
+      - ci.yml:467
       - ci.yml:507
-      - ci.yml:525
+      - ci.yml:509
       - ci.yml:527
-      - ci.yml:557
-      - ci.yml:573
-      - ci.yml:59
-      - ci.yml:590
-      - ci.yml:596
-      - ci.yml:600
-      - ci.yml:604
-      - ci.yml:99
+      - ci.yml:529
+      - ci.yml:559
+      - ci.yml:575
+      - ci.yml:61
+      - ci.yml:592
+      - ci.yml:598
+      - ci.yml:602
+      - ci.yml:606
+      - ci.yml:101
       - discord-release.yml:27
       - freebsd-smoke.yml:36
       - freebsd-smoke.yml:41
