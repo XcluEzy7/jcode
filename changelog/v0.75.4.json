@@ -1,0 +1,12 @@
+{
+  "version": "0.75.4",
+  "date": "2026-08-12",
+  "title": "Config portability docs and MCP cleanup",
+  "highlights": [
+    "Documented how to move jcode config and customizations across machines in README and AGENTS.md"
+  ],
+  "improvements": [
+    "README and AGENTS.md now include a config portability section covering config.toml, mcp.json, credentials, memory vectors, and Synthetic provider setup",
+    "Global MCP config cleaned up to keep only cocoindex-code and executor servers"
+  ]
+}

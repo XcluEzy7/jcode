@@ -42,3 +42,71 @@ Two things that waste time otherwise:
 - Confirm which binary you are actually inspecting. `strings` on
   `builds/shared-server/jcode` reads a 70-byte symlink, not a program; resolve it
   with `readlink -f` first.
+
+## Config Portability (Moving Customizations Across Machines)
+
+jcode stores configuration and credentials in two directories. To replicate
+your setup on a new machine, copy these files and re-login for OAuth providers.
+
+### Core config files (`~/.jcode/`)
+
+- `config.toml` — all settings: keybindings, display preferences, provider
+  options, agents/swarm config, websearch, safety, notifications, compaction,
+  ambient, and launch hotkeys.
+- `mcp.json` — global MCP server definitions.
+- `memory/` — dense retrieval vectors and memory entries (optional to copy).
+- `openai-auth.json` — OpenAI OAuth tokens (machine-bound; re-login instead).
+- `auth-refresh-state.json` — token refresh state (machine-bound).
+
+### Credentials and UI state (`~/.config/jcode/`)
+
+- `synthetic.env` — Synthetic API key (created by `jcode login synthetic`).
+- `openai-compatible.env` — API keys for OpenAI-compatible providers.
+- `model_picker_favorites.json`, `model_picker_usage.json` — model picker
+  history and favorites.
+- `keybinding_proficiency.json`, `hotkey_usage.json` — usage telemetry.
+
+### Project-local config (`.jcode/` in each repo)
+
+- `mcp.json` — project-specific MCP servers.
+- `skills/` — project-local skills.
+- `swarm-prompt.md` — custom swarm routing (if present).
+
+### Synthetic provider setup
+
+Synthetic is a built-in OpenAI-compatible provider. On a new machine:
+
+```bash
+# Option A: environment variable
+export SYNTHETIC_API_KEY=your-key
+
+# Option B: saved credential (persists across sessions)
+jcode login synthetic   # creates ~/.config/jcode/synthetic.env
+```
+
+To use Synthetic for memory embeddings, add to `config.toml` under `[agents]`:
+
+```toml
+memory_embedding_backend = "synthetic"
+```
+
+### Quick migration checklist
+
+```bash
+# Copy core config and MCP servers
+cp ~/.jcode/config.toml newmachine:~/.jcode/config.toml
+cp ~/.jcode/mcp.json   newmachine:~/.jcode/mcp.json
+cp -r ~/.config/jcode/ newmachine:~/.config/jcode/
+
+# Copy memory vectors if desired
+cp -r ~/.jcode/memory/ newmachine:~/.jcode/memory/
+
+# Re-login for OAuth providers (tokens are machine-bound)
+jcode login openai
+jcode login synthetic   # or set SYNTHETIC_API_KEY
+```
+
+**Note:** OAuth tokens (`openai-auth.json`) are machine/session-bound and will
+not transfer directly. Re-run `jcode login` for OAuth providers on the new
+machine. API-key-based providers (like Synthetic via `synthetic.env`) work
+if you copy the file or set the env var.

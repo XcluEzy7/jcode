@@ -545,6 +545,51 @@ The embedding backend uses `SYNTHETIC_API_KEY`, stores vectors in a separate
 `synthetic:<model>` space, and safely falls back to local MiniLM when the key is
 missing. Existing local and OpenAI vectors are never compared directly.
 
+##### Config portability (moving customizations across machines)
+
+jcode stores configuration and credentials in two directories. To replicate
+your setup on a new machine, copy these files and re-login for OAuth providers.
+
+**Core config (`~/.jcode/`):**
+- `config.toml` — all settings: keybindings, display preferences, provider
+  options, agents/swarm config, websearch, safety, notifications, compaction,
+  ambient, and launch hotkeys
+- `mcp.json` — global MCP server definitions
+- `memory/` — dense retrieval vectors and memory entries (optional to copy)
+- `openai-auth.json` — OpenAI OAuth tokens (machine-bound; re-login instead)
+- `auth-refresh-state.json` — token refresh state (machine-bound)
+
+**Credentials and UI state (`~/.config/jcode/`):**
+- `synthetic.env` — Synthetic API key (created by `jcode login synthetic`)
+- `openai-compatible.env` — API keys for OpenAI-compatible providers
+- `model_picker_favorites.json`, `model_picker_usage.json` — model picker history
+- `keybinding_proficiency.json`, `hotkey_usage.json` — usage telemetry
+
+**Project-local config (`.jcode/` in each repo):**
+- `mcp.json` — project-specific MCP servers
+- `skills/` — project-local skills
+- `swarm-prompt.md` — custom swarm routing (if present)
+
+Quick migration:
+
+```bash
+# Copy core config and MCP servers
+cp ~/.jcode/config.toml newmachine:~/.jcode/config.toml
+cp ~/.jcode/mcp.json   newmachine:~/.jcode/mcp.json
+cp -r ~/.config/jcode/ newmachine:~/.config/jcode/
+
+# Copy memory vectors if desired
+cp -r ~/.jcode/memory/ newmachine:~/.jcode/memory/
+
+# Re-login for OAuth providers (tokens are machine-bound)
+jcode login openai
+jcode login synthetic   # or set SYNTHETIC_API_KEY
+```
+
+OAuth tokens are machine/session-bound and will not transfer directly.
+API-key-based providers (like Synthetic via `synthetic.env`) work if you copy
+the file or set the env var.
+
 #### MCP config files
 
 MCP config is separate from `config.toml`.
