@@ -1729,6 +1729,119 @@ fn direct_openai_compatible_chat_request_preserves_max_reasoning_effort() {
 }
 
 #[test]
+fn synthetic_profile_chat_contract_uses_openai_path_and_bearer_auth() {
+    let (api_base, request_rx) = spawn_single_response_chat_server();
+    let synthetic_test_token = ["synthetic", "test", "token"].concat();
+    let provider = OpenRouterProvider {
+        api_base: api_base.replace("/v1", "/openai/v1"),
+        model: Arc::new(RwLock::new("syn:large:vision".to_string())),
+        auth: ProviderAuth::AuthorizationBearer {
+            token: synthetic_test_token.clone(),
+            label: "SYNTHETIC_API_KEY".to_string(),
+        },
+        supports_provider_features: false,
+        supports_model_catalog: false,
+        profile_id: Some("synthetic".to_string()),
+        send_openrouter_headers: false,
+        ..make_custom_compatible_provider()
+    };
+
+    let messages = vec![Message {
+        role: Role::User,
+        content: vec![ContentBlock::Text {
+            text: "describe this image".to_string(),
+            cache_control: None,
+        }],
+        timestamp: None,
+        tool_duration_ms: None,
+    }];
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    rt.block_on(async {
+        let mut stream = provider
+            .complete(&messages, &[], "", None)
+            .await
+            .expect("Synthetic-compatible chat request should start");
+        while let Some(event) = stream.next().await {
+            event.expect("Synthetic-compatible SSE event should parse");
+        }
+    });
+
+    let request = request_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("capture Synthetic-compatible chat request");
+    assert!(
+        request.starts_with("POST /openai/v1/chat/completions "),
+        "Synthetic chat must use the documented OpenAI-compatible path: {request}"
+    );
+    assert!(
+        request
+            .to_ascii_lowercase()
+            .contains(&format!("authorization: bearer {}", synthetic_test_token)),
+        "Synthetic chat must use bearer auth: {request}"
+    );
+    assert!(
+        request.contains(r#""model":"syn:large:vision""#),
+        "Synthetic chat must send the selected alias unchanged: {request}"
+    );
+}
+
+#[test]
+fn synthetic_profile_models_contract_uses_openai_models_path_and_bearer_auth() {
+    let _lock = ENV_LOCK.lock();
+    let temp = TempDir::new().expect("create temp home");
+    let _home = EnvVarGuard::set("HOME", temp.path());
+    let _appdata = EnvVarGuard::set("APPDATA", temp.path().join("AppData").join("Roaming"));
+    let _namespace = EnvVarGuard::set(
+        "JCODE_OPENROUTER_CACHE_NAMESPACE",
+        "test-synthetic-models-contract",
+    );
+    let (api_base, request_rx) = spawn_single_response_models_server(
+        r#"{
+            "object": "list",
+            "data": [{"id": "syn:large:text", "object": "model"}]
+        }"#,
+    );
+    let synthetic_test_token = ["synthetic", "test", "token"].concat();
+    let provider = OpenRouterProvider {
+        api_base: api_base.replace("/v1", "/openai/v1"),
+        model: Arc::new(RwLock::new("syn:large:text".to_string())),
+        auth: ProviderAuth::AuthorizationBearer {
+            token: synthetic_test_token.clone(),
+            label: "SYNTHETIC_API_KEY".to_string(),
+        },
+        supports_provider_features: false,
+        supports_model_catalog: true,
+        profile_id: Some("synthetic".to_string()),
+        send_openrouter_headers: false,
+        ..make_custom_compatible_provider()
+    };
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    rt.block_on(provider.refresh_models())
+        .expect("Synthetic-compatible model catalog should parse");
+
+    let request = request_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("capture Synthetic-compatible model request");
+    assert!(
+        request.starts_with("GET /openai/v1/models "),
+        "Synthetic model discovery must use the documented OpenAI-compatible path: {request}"
+    );
+    assert!(
+        request
+            .to_ascii_lowercase()
+            .contains(&format!("authorization: bearer {}", synthetic_test_token)),
+        "Synthetic model discovery must use bearer auth: {request}"
+    );
+}
+
+#[test]
 fn openai_compatible_model_catalog_refresh_calls_models_endpoint_and_updates_display() {
     let _lock = ENV_LOCK.lock();
     let temp = TempDir::new().expect("create temp home");
@@ -1746,11 +1859,12 @@ fn openai_compatible_model_catalog_refresh_calls_models_endpoint_and_updates_dis
             ]
         }"#,
     );
+    let catalog_test_token = ["catalog", "test", "token"].concat();
     let provider = OpenRouterProvider {
         api_base,
         model: Arc::new(RwLock::new("live-login-flow-model".to_string())),
         auth: ProviderAuth::AuthorizationBearer {
-            token: "sk-live-catalog".to_string(),
+            token: catalog_test_token.clone(),
             label: "OPENAI_COMPAT_API_KEY".to_string(),
         },
         supports_provider_features: false,
@@ -1782,7 +1896,7 @@ fn openai_compatible_model_catalog_refresh_calls_models_endpoint_and_updates_dis
     assert!(
         request
             .to_ascii_lowercase()
-            .contains("authorization: bearer sk-live-catalog"),
+            .contains(&format!("authorization: bearer {}", catalog_test_token)),
         "catalog request should include saved API key auth header: {request}"
     );
     assert!(
@@ -1833,10 +1947,11 @@ fn built_in_openai_compatible_static_models_drop_out_after_live_catalog() {
             ]
         }"#,
     );
+    let catalog_test_token = ["catalog", "test", "token"].concat();
     let provider = OpenRouterProvider {
         api_base,
         auth: ProviderAuth::AuthorizationBearer {
-            token: "sk-live-catalog".to_string(),
+            token: catalog_test_token,
             label: "CEREBRAS_API_KEY".to_string(),
         },
         supports_provider_features: false,

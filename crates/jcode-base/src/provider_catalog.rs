@@ -489,6 +489,22 @@ pub fn openai_compatible_profile_static_models(profile: OpenAiCompatibleProfile)
         "celeris" => {
             push("celeris-1");
         }
+        // Synthetic documents stable `syn:` routing aliases plus the always-on
+        // Hugging Face model ids. Keep these available before `/models` refreshes
+        // so a newly configured key can start immediately and model switching is
+        // not dependent on a background catalog request winning a race.
+        "synthetic" => {
+            push("syn:large:text");
+            push("syn:small:text");
+            push("syn:large:vision");
+            push("syn:small:vision");
+            push("hf:Qwen/Qwen3.6-27B");
+            push("hf:moonshotai/Kimi-K3");
+            push("hf:nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-NVFP4");
+            push("hf:openai/gpt-oss-120b");
+            push("hf:zai-org/GLM-4.7-Flash");
+            push("hf:zai-org/GLM-5.2");
+        }
         "xiaomi-mimo" => {
             push("mimo-v2.5");
             push("mimo-v2.5-pro");
@@ -541,6 +557,16 @@ pub fn openai_compatible_profile_model_supports_chat(_profile_id: &str, _model: 
     true
 }
 
+/// The shared model picker excludes identifiers that look like embeddings,
+/// speech, or vision-only models. Synthetic's `syn:*:vision` aliases are
+/// multimodal chat models, not image-generation endpoints, so retain them for
+/// the chat provider while continuing to hide its embedding model.
+pub fn openai_compatible_profile_model_is_listable(profile_id: &str, model: &str) -> bool {
+    crate::provider::is_listable_model_name(model)
+        || (profile_id.eq_ignore_ascii_case("synthetic")
+            && matches!(model, "syn:large:vision" | "syn:small:vision"))
+}
+
 pub fn openai_compatible_profile_static_context_limits(
     profile: OpenAiCompatibleProfile,
 ) -> HashMap<String, usize> {
@@ -557,6 +583,18 @@ pub fn openai_compatible_profile_context_limit(profile_id: &str, model: &str) ->
     let model = model.trim().to_ascii_lowercase();
 
     match profile_id.as_str() {
+        "synthetic" => match model.as_str() {
+            "syn:large:text"
+            | "syn:large:vision"
+            | "hf:moonshotai/kimi-k3"
+            | "hf:zai-org/glm-5.2" => Some(512_000),
+            "syn:small:text" | "hf:zai-org/glm-4.7-flash" => Some(192_000),
+            "syn:small:vision"
+            | "hf:qwen/qwen3.6-27b"
+            | "hf:nvidia/nvidia-nemotron-3-super-120b-a12b-nvfp4"
+            | "hf:openai/gpt-oss-120b" => Some(256_000),
+            _ => None,
+        },
         // DeepSeek V4 direct API models advertise a 1M token context window. The
         // direct profile runs through the OpenRouter/OpenAI-compatible provider
         // implementation, whose live catalog can be unavailable during startup.

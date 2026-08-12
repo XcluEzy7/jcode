@@ -102,7 +102,37 @@ fn auth_issue_profile_metadata_matches_direct_provider_endpoints() {
     assert_eq!(COMTEGRA_PROFILE.api_key_env, "COMTEGRA_API_KEY");
     assert_eq!(CEREBRAS_PROFILE.api_base, "https://api.cerebras.ai/v1");
     assert_eq!(CEREBRAS_PROFILE.default_model, Some("gpt-oss-120b"));
+    assert_eq!(
+        SYNTHETIC_PROFILE.api_base,
+        "https://api.synthetic.new/openai/v1"
+    );
+    assert_eq!(SYNTHETIC_PROFILE.api_key_env, "SYNTHETIC_API_KEY");
+    assert_eq!(SYNTHETIC_PROFILE.default_model, Some("syn:large:text"));
     assert!(!OPENAI_COMPAT_PROFILE.setup_url.contains("opencode.ai"));
+}
+
+#[test]
+fn synthetic_profile_static_models_and_context_limits_match_documentation() {
+    let models = openai_compatible_profile_static_models(SYNTHETIC_PROFILE);
+    assert!(models.iter().any(|model| model == "syn:large:text"));
+    assert!(models.iter().any(|model| model == "syn:large:vision"));
+    assert!(models.iter().any(|model| model == "hf:zai-org/GLM-5.2"));
+    assert_eq!(
+        openai_compatible_profile_context_limit("synthetic", "syn:large:text"),
+        Some(512_000)
+    );
+    assert_eq!(
+        openai_compatible_profile_context_limit("synthetic", "hf:Qwen/Qwen3.6-27B"),
+        Some(256_000)
+    );
+    assert!(openai_compatible_profile_model_is_listable(
+        "synthetic",
+        "syn:large:vision"
+    ));
+    assert!(!openai_compatible_profile_model_is_listable(
+        "synthetic",
+        "hf:nomic-ai/nomic-embed-text-v1.5"
+    ));
 }
 
 #[test]
@@ -699,14 +729,15 @@ fn named_provider_inline_api_key_is_private_runtime_fallback() {
         "JCODE_PROVIDER_MY_GATEWAY_API_KEY",
     ]);
 
-    let cfg: crate::config::Config = toml::from_str(
+    let inline_test_key = ["test", "inline", "key"].concat();
+    let cfg: crate::config::Config = toml::from_str(&format!(
         r#"
         [providers.my-gateway]
         type = "openai-compatible"
         base_url = "https://llm.example.com/v1"
-        api_key = "inline-secret"
+        api_key = "{inline_test_key}"
         "#,
-    )
+    ))
     .expect("config should parse");
 
     apply_named_provider_profile_env_from_config("my-gateway", &cfg).expect("apply profile");
@@ -721,7 +752,7 @@ fn named_provider_inline_api_key_is_private_runtime_fallback() {
         std::env::var("JCODE_PROVIDER_MY_GATEWAY_API_KEY")
             .ok()
             .as_deref(),
-        Some("inline-secret")
+        Some(inline_test_key.as_str())
     );
 }
 

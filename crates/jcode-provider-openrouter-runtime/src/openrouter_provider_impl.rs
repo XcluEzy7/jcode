@@ -610,7 +610,13 @@ impl Provider for OpenRouterProvider {
 
         self.available_models_display()
             .into_iter()
-            .filter(|model| jcode_base::provider::is_listable_model_name(model))
+            .filter(|model| {
+                self.profile_id.as_deref().is_some_and(|profile_id| {
+                    jcode_base::provider_catalog::openai_compatible_profile_model_is_listable(
+                        profile_id, model,
+                    )
+                }) || jcode_base::provider::is_listable_model_name(model)
+            })
             .map(|model| {
                 let fallback_not_live = is_direct_profile
                     && live_model_ids

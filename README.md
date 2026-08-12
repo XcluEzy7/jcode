@@ -501,6 +501,23 @@ Notes:
 - Plain `http://` is accepted for `localhost` and private LAN IPs. Public remote HTTP is still rejected.
 - HTTPS endpoints work as usual.
 
+##### Synthetic
+
+Synthetic is available as a built-in OpenAI-compatible provider:
+
+```bash
+export SYNTHETIC_API_KEY=your-synthetic-key
+jcode --provider synthetic run "Reply with exactly OK."
+```
+
+You can also run `jcode login synthetic` to save the key in
+`~/.config/jcode/synthetic.env`. The provider uses Synthetic's documented
+`https://api.synthetic.new/openai/v1` endpoint, starts with `syn:large:text`,
+and exposes the `syn:small:text`, `syn:large:vision`, `syn:small:vision`, and
+documented `hf:` model aliases through the model picker. Vision aliases use the
+same chat-completions transport and support the normal jcode tools and streaming
+behavior.
+
 #### MCP config files
 
 MCP config is separate from `config.toml`.

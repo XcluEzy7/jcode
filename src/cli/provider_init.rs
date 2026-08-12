@@ -97,6 +97,8 @@ pub enum ProviderChoice {
     NvidiaNim,
     #[value(alias = "xiaomi", alias = "mimo", alias = "xiaomi-mimo-api")]
     XiaomiMimo,
+    #[value(alias = "synthetic-new", alias = "synthetic-api")]
+    Synthetic,
     #[value(
         alias = "meta",
         alias = "muse",
@@ -177,6 +179,7 @@ impl ProviderChoice {
             Self::GrokBuild => "grok-build",
             Self::NvidiaNim => "nvidia-nim",
             Self::XiaomiMimo => "xiaomi-mimo",
+            Self::Synthetic => "synthetic",
             Self::MetaMuse => "meta-muse",
             Self::Celeris => "celeris",
             Self::Lmstudio => "lmstudio",
@@ -349,6 +352,10 @@ const PROVIDER_CHOICE_LOGIN_PROVIDERS: &[(ProviderChoice, LoginProviderDescripto
     (
         ProviderChoice::Celeris,
         crate::provider_catalog::CELERIS_LOGIN_PROVIDER,
+    ),
+    (
+        ProviderChoice::Synthetic,
+        crate::provider_catalog::SYNTHETIC_LOGIN_PROVIDER,
     ),
     (
         ProviderChoice::Lmstudio,
@@ -1578,6 +1585,7 @@ async fn init_provider_with_options(
         | ProviderChoice::XiaomiMimo
         | ProviderChoice::MetaMuse
         | ProviderChoice::Celeris
+        | ProviderChoice::Synthetic
         | ProviderChoice::Lmstudio
         | ProviderChoice::Ollama
         | ProviderChoice::Chutes

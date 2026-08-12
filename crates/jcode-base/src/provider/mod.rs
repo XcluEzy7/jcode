@@ -212,12 +212,13 @@ fn direct_openai_compatible_profile_routes(
 
     let mut routes = Vec::new();
     for model in models.drain(..) {
-        if !is_listable_model_name(&model)
-            || !crate::provider_catalog::openai_compatible_profile_model_supports_chat(
-                &resolved.id,
-                &model,
-            )
-            || routes.iter().any(|route: &ModelRoute| route.model == model)
+        if !crate::provider_catalog::openai_compatible_profile_model_is_listable(
+            &resolved.id,
+            &model,
+        ) || !crate::provider_catalog::openai_compatible_profile_model_supports_chat(
+            &resolved.id,
+            &model,
+        ) || routes.iter().any(|route: &ModelRoute| route.model == model)
         {
             continue;
         }

@@ -472,6 +472,34 @@ mod tests {
     }
 
     #[test]
+    fn synthetic_profile_uses_documented_openai_compatible_configuration() {
+        assert_eq!(SYNTHETIC_PROFILE.id, "synthetic");
+        assert_eq!(SYNTHETIC_PROFILE.display_name, "Synthetic");
+        assert_eq!(
+            SYNTHETIC_PROFILE.api_base,
+            "https://api.synthetic.new/openai/v1"
+        );
+        assert_eq!(SYNTHETIC_PROFILE.api_key_env, "SYNTHETIC_API_KEY");
+        assert_eq!(SYNTHETIC_PROFILE.env_file, "synthetic.env");
+        assert_eq!(
+            SYNTHETIC_PROFILE.setup_url,
+            "https://dev.synthetic.new/docs/api/getting-started"
+        );
+        assert_eq!(SYNTHETIC_PROFILE.default_model, Some("syn:large:text"));
+        const {
+            assert!(SYNTHETIC_PROFILE.requires_api_key);
+        }
+        assert_eq!(
+            SYNTHETIC_LOGIN_PROVIDER.auth_kind,
+            LoginProviderAuthKind::ApiKey
+        );
+        assert!(matches!(
+            SYNTHETIC_LOGIN_PROVIDER.target,
+            LoginProviderTarget::OpenAiCompatible(profile) if profile.id == "synthetic"
+        ));
+    }
+
+    #[test]
     fn ollama_profile_is_local_openai_compatible_without_required_api_key() {
         assert_eq!(OLLAMA_PROFILE.id, "ollama");
         assert_eq!(OLLAMA_PROFILE.api_base, "http://localhost:11434/v1");
