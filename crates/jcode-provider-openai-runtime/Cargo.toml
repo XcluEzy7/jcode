@@ -2,6 +2,7 @@
 name = "jcode-provider-openai-runtime"
 version = "0.1.0"
 edition = "2024"
+license.workspace = true
 description = "OpenAI provider runtime (Codex OAuth + API key, Responses API over SSE/WebSocket) for jcode, kept downstream of jcode-base so provider edits do not rebuild the app spine"
 
 [lib]

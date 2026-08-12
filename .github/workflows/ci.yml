@@ -30,9 +30,11 @@ jobs:
         with:
           ssh-private-key: ${{ secrets.DEPLOY_KEY }}
 
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Install locked developer tools
+        uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db # v3
         with:
-          components: clippy, rustfmt
+          install: true
+          cache: true
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -46,83 +48,8 @@ jobs:
         # --all-features` above is affected the same way.
         run: sudo apt-get update && sudo apt-get install -y -qq libfontconfig1-dev
 
-      - name: Check module declarations resolve
-        # A `mod x;` with no file makes rustfmt fail with "Error writing files:
-        # failed to resolve mod", which reads like a formatting problem and hides
-        # every gate behind it. Naming the real cause first (221159294).
-        run: python3 scripts/check_module_files.py
-
-      - name: Check formatting
-        run: cargo fmt --all -- --check
-
-      - name: Check all targets and all features
-        run: cargo check --all-targets --all-features
-
-      - name: Run clippy with warnings denied
-        run: cargo clippy --all-targets --all-features -- -D warnings
-
-      - name: Enforce Cargo.lock is up to date
-        shell: bash
-        # Adding a dependency without regenerating Cargo.lock breaks every
-        # `--locked` build. Only the Windows jobs pass `--locked`, so such a
-        # commit passes 8 of 9 CI jobs and fails Windows at "Build release
-        # binary", skipping all of its validation steps. This catches it in
-        # seconds, on the job that already owns dependency hygiene.
-        run: cargo metadata --locked --format-version 1 > /dev/null
-
-      - name: Enforce warning budget
-        shell: bash
-        run: scripts/check_warning_budget.sh
-
-      - name: Enforce oversized-file ratchet
-        shell: bash
-        run: python3 scripts/check_code_size_budget.py
-
-      - name: Enforce oversized-test ratchet
-        shell: bash
-        run: python3 scripts/check_test_size_budget.py
-
-      - name: Enforce panic-prone usage ratchet
-        shell: bash
-        run: python3 scripts/check_panic_budget.py
-
-      - name: Enforce swallowed-error usage ratchet
-        shell: bash
-        run: python3 scripts/check_swallowed_error_budget.py
-
-      - name: Enforce crate dependency boundaries
-        shell: bash
-        run: python3 scripts/check_dependency_boundaries.py
-
-      - name: Enforce Rust and TypeScript SDK surface parity
-        shell: bash
-        run: cargo test -p jcode-sdk parity -- --nocapture
-
-      - name: Enforce wildcard re-export ratchet
-        shell: bash
-        run: python3 scripts/check_wildcard_reexport_budget.py
-
-      # Frame-cost gate for desktop2. `build_scene` is a pure function of its
-      # model and `states::NODES` enumerates the app's visual states, so frame
-      # cost is something CI can evaluate rather than something a person has to
-      # notice by using the app and reporting that it feels slow.
-      #
-      # The decisive assertion is about work, not time: an unchanged frame must
-      # not lay the transcript out again. That is exact, so it fires on a
-      # contended CI runner exactly as it does locally, unlike a wall-clock
-      # budget which has to carry enough slack to hide real regressions.
-      #
-      # Runs on the default profile so it reuses this job's existing build
-      # artifacts rather than compiling a second dependency tree.
-      - name: Enforce desktop2 frame budget
-        shell: bash
-        run: "cargo test -p jcode-desktop2 profile:: -- --test-threads=1"
-
-      - name: Enforce no unused dependencies
-        shell: bash
-        run: |
-          cargo install cargo-machete --locked
-          cargo machete
+      - name: Run canonical quality gate
+        run: mise exec --locked -- just ci-quality
 
   release-automation:
     name: Release Automation

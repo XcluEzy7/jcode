@@ -2,6 +2,7 @@
 name = "jcode-provider-doctor"
 version = "0.1.0"
 edition = "2024"
+license.workspace = true
 publish = false
 
 # Provider diagnostics that sit downstream of jcode-base: the strict

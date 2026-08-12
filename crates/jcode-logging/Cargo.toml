@@ -2,6 +2,7 @@
 name = "jcode-logging"
 version = "0.1.0"
 edition = "2024"
+license.workspace = true
 description = "File logging, structured events, and thread/task-local logging context for jcode"
 
 [lib]

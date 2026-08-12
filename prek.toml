@@ -1,0 +1,24 @@
+#:schema https://www.schemastore.org/prek.json
+
+[[repos]]
+repo = "builtin"
+hooks = [
+    { id = "trailing-whitespace" },
+    { id = "end-of-file-fixer" },
+    { id = "check-merge-conflict" },
+    { id = "check-case-conflict" },
+    { id = "check-illegal-windows-names" },
+    { id = "check-added-large-files" },
+    { id = "check-toml" },
+    { id = "check-yaml" },
+    { id = "check-symlinks" },
+    { id = "detect-private-key" },
+]
+
+[[repos]]
+repo = "local"
+hooks = [
+    { id = "rustfmt", name = "Rust formatting", entry = "just fmt-check", language = "system", stages = ["pre-commit"], pass_filenames = false },
+    { id = "customization-sync", name = "Customization generated state", entry = "just custom-check", language = "system", stages = ["pre-commit"], pass_filenames = false },
+    { id = "pre-push-quality", name = "JCode PR checks", entry = "just prepush", language = "system", stages = ["pre-push"], pass_filenames = false, always_run = true },
+]

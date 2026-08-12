@@ -3,7 +3,11 @@ name = "jcode"
 version = "0.75.4"
 description = "Possibly the greatest coding agent ever built — blazing-fast TUI, multi-model, swarm coordination, 30+ tools"
 edition = "2024"
+license.workspace = true
 autobins = false
+
+[workspace.package]
+license = "MIT"
 
 [workspace]
 members = [

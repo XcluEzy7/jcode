@@ -2,6 +2,7 @@
 name = "jcode-tui"
 version = "0.1.0"
 edition = "2024"
+license.workspace = true
 publish = false
 
 # Presentation layer for jcode: the terminal UI (`tui`) and the offline replay

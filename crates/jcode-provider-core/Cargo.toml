@@ -2,6 +2,7 @@
 name = "jcode-provider-core"
 version = "0.1.0"
 edition = "2024"
+license.workspace = true
 
 [lib]
 name = "jcode_provider_core"

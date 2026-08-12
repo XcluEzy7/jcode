@@ -2,6 +2,7 @@
 name = "jcode-harness-api"
 version = "0.1.0"
 edition = "2024"
+license.workspace = true
 publish = false
 description = "Stable, versioned client API for the jcode harness (agent runtime)"
 

@@ -2,6 +2,7 @@
 name = "jcode-provider-copilot-runtime"
 version = "0.1.0"
 edition = "2024"
+license.workspace = true
 description = "GitHub Copilot provider runtime (direct API, tier detection, premium modes) for jcode, kept downstream of jcode-base so provider edits do not rebuild the app spine"
 
 [lib]

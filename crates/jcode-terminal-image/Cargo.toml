@@ -2,6 +2,7 @@
 name = "jcode-terminal-image"
 version = "0.1.0"
 edition = "2024"
+license.workspace = true
 publish = false
 description = "Terminal image display (Kitty/iTerm2/Sixel) and image metadata formatting helpers for jcode"
 

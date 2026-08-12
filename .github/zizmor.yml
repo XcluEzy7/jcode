@@ -1,0 +1,141 @@
+# Existing upstream workflow findings are baselined by exact line. New findings fail.
+# Remove entries as the dedicated CI hardening work addresses them.
+rules:
+  artipacked:
+    ignore:
+      - ci.yml:23
+      - ci.yml:337
+      - ci.yml:505
+      - ci.yml:525
+      - ci.yml:557
+      - ci.yml:573
+      - ci.yml:59
+      - ci.yml:590
+      - ci.yml:99
+      - discord-release.yml:27
+      - freebsd-smoke.yml:36
+      - ios-testflight.yml:26
+      - ios-testflight.yml:43
+      - ios-testflight.yml:70
+      - publish-typescript-sdk.yml:24
+      - release.yml:218
+      - release.yml:26
+      - release.yml:447
+      - release.yml:517
+      - release.yml:87
+      - windows-smoke.yml:158
+      - windows-smoke.yml:31
+  cache-poisoning:
+    ignore:
+      - release.yml:115
+      - release.yml:116
+      - release.yml:120
+      - release.yml:238
+      - release.yml:239
+      - release.yml:243
+      - release.yml:3
+  excessive-permissions:
+    ignore:
+      - ci.yml:1
+      - ci.yml:18
+      - ci.yml:332
+      - ci.yml:500
+      - ci.yml:520
+      - ci.yml:54
+      - ci.yml:552
+      - ci.yml:568
+      - ci.yml:585
+      - ci.yml:67
+      - freebsd-smoke.yml:31
+      - ios-testflight.yml:1
+      - ios-testflight.yml:21
+      - ios-testflight.yml:38
+      - ios-testflight.yml:64
+      - release.yml:13
+      - windows-smoke.yml:1
+      - windows-smoke.yml:152
+      - windows-smoke.yml:25
+  template-injection:
+    ignore:
+      - publish-typescript-sdk.yml:48
+      - publish-typescript-sdk.yml:52
+      - publish-typescript-sdk.yml:54
+      - release.yml:277
+      - release.yml:279
+      - release.yml:282
+      - release.yml:388
+      - release.yml:390
+      - release.yml:399
+  unpinned-uses:
+    ignore:
+      - ci.yml:105
+      - ci.yml:109
+      - ci.yml:120
+      - ci.yml:23
+      - ci.yml:29
+      - ci.yml:337
+      - ci.yml:343
+      - ci.yml:347
+      - ci.yml:351
+      - ci.yml:356
+      - ci.yml:359
+      - ci.yml:39
+      - ci.yml:465
+      - ci.yml:505
+      - ci.yml:507
+      - ci.yml:525
+      - ci.yml:527
+      - ci.yml:557
+      - ci.yml:573
+      - ci.yml:59
+      - ci.yml:590
+      - ci.yml:596
+      - ci.yml:600
+      - ci.yml:604
+      - ci.yml:99
+      - discord-release.yml:27
+      - freebsd-smoke.yml:36
+      - freebsd-smoke.yml:41
+      - ios-testflight.yml:26
+      - ios-testflight.yml:43
+      - ios-testflight.yml:70
+      - publish-typescript-sdk.yml:25
+      - publish-typescript-sdk.yml:28
+      - publish-typescript-sdk.yml:36
+      - release.yml:110
+      - release.yml:116
+      - release.yml:120
+      - release.yml:178
+      - release.yml:218
+      - release.yml:224
+      - release.yml:230
+      - release.yml:234
+      - release.yml:239
+      - release.yml:243
+      - release.yml:26
+      - release.yml:291
+      - release.yml:338
+      - release.yml:368
+      - release.yml:376
+      - release.yml:413
+      - release.yml:421
+      - release.yml:447
+      - release.yml:452
+      - release.yml:492
+      - release.yml:517
+      - release.yml:521
+      - release.yml:87
+      - release.yml:94
+      - release.yml:98
+      - require-issue.yml:31
+      - windows-smoke.yml:132
+      - windows-smoke.yml:158
+      - windows-smoke.yml:162
+      - windows-smoke.yml:166
+      - windows-smoke.yml:170
+      - windows-smoke.yml:173
+      - windows-smoke.yml:31
+      - windows-smoke.yml:35
+      - windows-smoke.yml:39
+      - windows-smoke.yml:43
+      - windows-smoke.yml:46

@@ -2,6 +2,7 @@
 name = "jcode-desktop2"
 version = "0.1.0"
 edition = "2024"
+license.workspace = true
 publish = false
 description = "Greenfield jcode desktop app: winit + wgpu + Vello + Parley over the harness API"
 build = "build.rs"

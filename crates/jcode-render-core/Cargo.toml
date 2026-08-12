@@ -2,6 +2,7 @@
 name = "jcode-render-core"
 version = "0.1.0"
 edition = "2024"
+license.workspace = true
 publish = false
 
 # Backend-neutral document/render model shared by the TUI and desktop

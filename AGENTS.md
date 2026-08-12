@@ -7,6 +7,13 @@
   maintainer and the user explicitly asks you to integrate it. Only work from your branch
   and its base (e.g. `main`) otherwise. Never integrate branches owned by non-maintainers
   or other agents yourself; tell the user and let them decide how to proceed.
+- `just` is the canonical repository command interface. After editing, run targeted tests,
+  then `just check-fast`, and run `just quality` before presenting work as complete.
+- Use `mise install --locked` to install developer tools. Do not add independent copies of
+  quality commands to hooks, workflows, or ad hoc scripts. `prek` and GitHub Actions call
+  the same `just` recipes.
+- For live Jcode runtime changes, continue to use `selfdev build`, `selfdev test`, or
+  `selfdev build-reload`. `just` does not replace coordinated self-development activation.
 
 ## Install Notes
 - `~/.local/bin/jcode` is the launcher symlink used from `PATH`.

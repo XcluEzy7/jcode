@@ -2,6 +2,7 @@
 name = "jcode-sdk"
 version = "0.1.0"
 edition = "2024"
+license.workspace = true
 publish = false
 description = "Rust SDK for the jcode harness API: connect, drive sessions, stream events"
 

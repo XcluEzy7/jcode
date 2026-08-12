@@ -2,6 +2,7 @@
 name = "jcode-provider-openrouter-runtime"
 version = "0.1.0"
 edition = "2024"
+license.workspace = true
 description = "OpenRouter / OpenAI-compatible provider runtime (aggregator + direct profile endpoints) for jcode, kept downstream of jcode-base so provider edits do not rebuild the app spine"
 
 [lib]

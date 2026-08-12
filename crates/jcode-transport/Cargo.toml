@@ -2,6 +2,7 @@
 name = "jcode-transport"
 version = "0.1.0"
 edition = "2024"
+license.workspace = true
 publish = false
 description = "Local IPC transport: Unix sockets, or Windows named pipes behind the same API"
 

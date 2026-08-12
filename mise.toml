@@ -1,0 +1,15 @@
+[settings]
+lockfile = true
+idiomatic_version_file_enable_tools = ["rust"]
+lockfile_platforms = ["linux-x64", "macos-arm64", "windows-x64"]
+
+[tools]
+"aqua:casey/just" = "1"
+"aqua:j178/prek" = "0.4"
+"cargo:cargo-nextest" = "0.9"
+"cargo:cargo-deny" = "latest"
+"cargo:cargo-machete" = "latest"
+"cargo:cargo-llvm-cov" = "latest"
+"cargo:cargo-hack" = "latest"
+"aqua:tamasfe/taplo" = "latest"
+"aqua:zizmorcore/zizmor" = "latest"
