@@ -2002,6 +2002,22 @@ pub(super) fn handle_info_command(app: &mut App, trimmed: &str) -> bool {
         return true;
     }
 
+    if let Some(query) = trimmed.strip_prefix("/context recall") {
+        let query = query.trim();
+        if query.is_empty() {
+            app.push_display_message(DisplayMessage::system(
+                "Usage: /context recall <query>\nSearch persisted session history for the given query.\nThe agent can also use the context_recall tool directly with more options (pagination, turn ranges)."
+                    .to_string(),
+            ));
+            return true;
+        }
+        app.push_display_message(DisplayMessage::system(format!(
+            "Recalling persisted history for: {query}\nThe agent will search via the context_recall tool."
+        )));
+        app.input = format!("Use context_recall to search persisted session history for: {query}");
+        return true;
+    }
+
     if let Some(zones) = trimmed.strip_prefix("/context zones") {
         let zones = zones.trim();
         if app.is_remote {

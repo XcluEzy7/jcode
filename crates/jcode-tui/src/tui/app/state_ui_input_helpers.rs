@@ -143,7 +143,7 @@ const REGISTERED_COMMANDS: &[RegisteredCommand] = &[
     RegisteredCommand::public("/overnight", "Run a supervised overnight coordinator"),
     RegisteredCommand::public(
         "/context",
-        "Show context health and session snapshot; use /context zones to edit Dynamic thresholds",
+        "Show context health and session snapshot; use /context zones to edit Dynamic thresholds, /context recall to search history",
     ),
     RegisteredCommand::public(
         "/skills",
@@ -840,6 +840,7 @@ impl App {
                     "/context zones default".into(),
                     "Restore default 40% / 60% / 80% zones",
                 ),
+                ("/context recall".into(), "Search persisted session history"),
             ];
             return self.rank_suggestions(input, suggestions);
         }

@@ -8,7 +8,7 @@ impl App {
                 "/help\nShow general command list and keyboard shortcuts.\n\n/help <command>\nShow detailed help for one command."
             }
             "compact" => {
-                "/compact\nForce context compaction now.\nStarts background summarization and applies it automatically when ready.\n\n/compact mode\nShow current compaction mode for this session.\n\n/compact mode <reactive|proactive|semantic|dynamic>\nChange compaction mode for this session. Dynamic compacts at the configured context-health compact zone.\n\n/context zones\nShow or edit Dynamic context-health zones.\n\n/context zones <prepare> <compact> <rescue>\nSet zones using decimals (0.4) or percentages (40%)."
+                "/compact\nForce context compaction now.\nStarts background summarization and applies it automatically when ready.\n\n/compact mode\nShow current compaction mode for this session.\n\n/compact mode <reactive|proactive|semantic|dynamic>\nChange compaction mode for this session. Dynamic compacts at the configured context-health compact zone.\n\n/context zones\nShow or edit Dynamic context-health zones.\n\n/context zones <prepare> <compact> <rescue>\nSet zones using decimals (0.4) or percentages (40%).\n\n/context recall <query>\nSearch persisted session history. The agent uses the context_recall tool with the query."
             }
             "cache" => {
                 "/cache stats\nShow KV cache stats for this session: cache read/write totals, hit ratios, current baseline, and recent miss attributions.\n\n/cache\nToggle Anthropic cache TTL between 5 minutes and 1 hour.\n\n/cache 1h  or  /cache 5m\nSet Anthropic cache TTL explicitly."
