@@ -195,6 +195,63 @@ fn test_auto_init_login_selection_preserves_order() {
     );
 }
 
+#[tokio::test]
+#[expect(
+    clippy::await_holding_lock,
+    reason = "test env locks intentionally stay held across provider detection to isolate process-global auth env"
+)]
+async fn auto_detect_flags_include_synthetic_api_key() {
+    let _guard = lock_env();
+    let _env_guard = crate::storage::lock_test_env();
+    let temp = TempDir::new().expect("temp dir");
+    let mut keys = vec![
+        "JCODE_HOME".to_string(),
+        "OPENROUTER_API_KEY".to_string(),
+        "OPENAI_COMPAT_API_KEY".to_string(),
+        "SYNTHETIC_API_KEY".to_string(),
+        "JCODE_OPENROUTER_API_BASE".to_string(),
+        "JCODE_OPENROUTER_API_KEY_NAME".to_string(),
+        "JCODE_OPENROUTER_ENV_FILE".to_string(),
+        "JCODE_OPENROUTER_DYNAMIC_BEARER_PROVIDER".to_string(),
+        "JCODE_OPENROUTER_ALLOW_NO_AUTH".to_string(),
+        "JCODE_PROVIDER_PROFILE_ACTIVE".to_string(),
+        "JCODE_PROVIDER_PROFILE_NAME".to_string(),
+        "JCODE_NAMED_PROVIDER_PROFILE".to_string(),
+    ];
+    for profile in provider_catalog::openai_compatible_profiles() {
+        keys.push(resolve_openai_compatible_profile(*profile).api_key_env);
+    }
+    keys.sort_unstable();
+    keys.dedup();
+    let saved: Vec<(String, Option<String>)> = keys
+        .iter()
+        .map(|key| (key.clone(), std::env::var(key).ok()))
+        .collect();
+
+    crate::env::set_var("JCODE_HOME", temp.path());
+    for key in keys.iter().filter(|key| key.as_str() != "JCODE_HOME") {
+        crate::env::remove_var(key);
+    }
+    crate::env::set_var("SYNTHETIC_API_KEY", "sk-synthetic-test");
+    crate::config::invalidate_config_cache();
+    crate::auth::AuthStatus::invalidate_cache();
+
+    let availability = detect_auto_provider_flags().await;
+
+    assert!(availability.has_openrouter);
+    assert!(availability.has_any_provider());
+
+    for (key, value) in saved {
+        if let Some(value) = value {
+            crate::env::set_var(&key, value);
+        } else {
+            crate::env::remove_var(&key);
+        }
+    }
+    crate::config::invalidate_config_cache();
+    crate::auth::AuthStatus::invalidate_cache();
+}
+
 #[test]
 fn test_init_provider_jcode_delegates_runtime_profile_to_wrapper() {
     let _guard = lock_env();

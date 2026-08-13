@@ -354,6 +354,14 @@ impl Provider for OpenRouterProvider {
         if let Some(supports_images) = self.static_image_input_support.get(&model_id) {
             return *supports_images;
         }
+        if let Some(profile_id) = self.profile_id.as_deref()
+            && let Some(supports_images) =
+                jcode_base::provider_catalog::openai_compatible_profile_model_supports_image_input(
+                    profile_id, &model_id,
+                )
+        {
+            return supports_images;
+        }
         if Self::profile_rejects_image_input(self.profile_id.as_deref()) {
             return false;
         }

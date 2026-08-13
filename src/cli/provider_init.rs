@@ -666,7 +666,8 @@ async fn detect_auto_provider_flags() -> AutoProviderAvailability {
         has_antigravity: auth::antigravity::load_tokens().is_ok(),
         has_gemini: auth_status.gemini == auth::AuthState::Available,
         has_cursor: auth_status.cursor == auth::AuthState::Available,
-        has_openrouter: auth_status.openrouter == auth::AuthState::Available,
+        has_openrouter: auth_status.openrouter == auth::AuthState::Available
+            || provider::openrouter::has_credentials(),
         auth_status,
     }
 }

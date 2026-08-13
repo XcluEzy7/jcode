@@ -555,8 +555,40 @@ pub fn openai_compatible_profile_static_models(profile: OpenAiCompatibleProfile)
     models
 }
 
-pub fn openai_compatible_profile_model_supports_chat(_profile_id: &str, _model: &str) -> bool {
+pub fn openai_compatible_profile_model_supports_chat(profile_id: &str, model: &str) -> bool {
+    let model = model.trim();
+    if profile_id.eq_ignore_ascii_case("synthetic") {
+        return !model.eq_ignore_ascii_case(SYNTHETIC_EMBEDDING_MODEL);
+    }
+
     true
+}
+
+pub fn openai_compatible_profile_model_supports_image_input(
+    profile_id: &str,
+    model: &str,
+) -> Option<bool> {
+    if !profile_id.eq_ignore_ascii_case("synthetic") {
+        return None;
+    }
+
+    let model = model.trim().to_ascii_lowercase();
+    if model == SYNTHETIC_EMBEDDING_MODEL.to_ascii_lowercase() {
+        return Some(false);
+    }
+
+    match model.as_str() {
+        "syn:large:vision" | "syn:small:vision" => Some(true),
+        "syn:large:text"
+        | "syn:small:text"
+        | "hf:qwen/qwen3.6-27b"
+        | "hf:moonshotai/kimi-k3"
+        | "hf:nvidia/nvidia-nemotron-3-super-120b-a12b-nvfp4"
+        | "hf:openai/gpt-oss-120b"
+        | "hf:zai-org/glm-4.7-flash"
+        | "hf:zai-org/glm-5.2" => Some(false),
+        _ => None,
+    }
 }
 
 /// The shared model picker excludes identifiers that look like embeddings,
