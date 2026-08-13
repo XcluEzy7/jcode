@@ -1981,6 +1981,8 @@ struct ModelListRouteReport {
     model: String,
     method: String,
     available: bool,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    detail: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -3269,6 +3271,7 @@ pub async fn run_model_command(
                     model: route.model.clone(),
                     method: cli_api_method_display(&route.api_method),
                     available: route.available,
+                    detail: route.detail.clone(),
                 })
                 .collect(),
         };

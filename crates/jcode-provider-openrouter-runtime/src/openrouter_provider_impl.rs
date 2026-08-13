@@ -640,6 +640,15 @@ impl Provider for OpenRouterProvider {
                 } else {
                     detail.clone()
                 };
+                let route_detail = if let Some(profile_id) = self.profile_id.as_deref() {
+                    jcode_base::provider_catalog::openai_compatible_profile_model_route_detail(
+                        profile_id,
+                        &model,
+                        &route_detail,
+                    )
+                } else {
+                    route_detail
+                };
                 jcode_provider_core::ModelRoute {
                     model,
                     provider: provider_label.clone(),

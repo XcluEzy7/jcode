@@ -591,6 +591,51 @@ pub fn openai_compatible_profile_model_supports_image_input(
     }
 }
 
+pub fn openai_compatible_profile_model_route_detail(
+    profile_id: &str,
+    model: &str,
+    base_detail: &str,
+) -> String {
+    let Some(role) = openai_compatible_profile_model_route_role(profile_id, model) else {
+        return base_detail.to_string();
+    };
+
+    let mut parts = Vec::new();
+    if !base_detail.trim().is_empty() {
+        parts.push(base_detail.trim().to_string());
+    }
+    parts.push(format!("role: {role}"));
+    parts.push("billing: Synthetic subscription or usage-based API credits".to_string());
+    parts.join("; ")
+}
+
+fn openai_compatible_profile_model_route_role(
+    profile_id: &str,
+    model: &str,
+) -> Option<&'static str> {
+    if !profile_id.eq_ignore_ascii_case("synthetic") {
+        return None;
+    }
+
+    let model = model.trim().to_ascii_lowercase();
+    if model == SYNTHETIC_EMBEDDING_MODEL.to_ascii_lowercase() {
+        return Some("embedding only");
+    }
+
+    match model.as_str() {
+        "syn:large:text" => Some("large text, long context"),
+        "syn:small:text" => Some("fast text"),
+        "syn:large:vision" => Some("large vision, image input"),
+        "syn:small:vision" => Some("fast vision, image input"),
+        "hf:openai/gpt-oss-120b" => Some("reasoning-capable text"),
+        "hf:zai-org/glm-5.2" | "hf:moonshotai/kimi-k3" => Some("long-context text"),
+        "hf:zai-org/glm-4.7-flash" => Some("fast text"),
+        "hf:qwen/qwen3.6-27b" => Some("balanced text"),
+        "hf:nvidia/nvidia-nemotron-3-super-120b-a12b-nvfp4" => Some("large text"),
+        _ => None,
+    }
+}
+
 /// The shared model picker excludes identifiers that look like embeddings,
 /// speech, or vision-only models. Synthetic's `syn:*:vision` aliases are
 /// multimodal chat models, not image-generation endpoints, so retain them for

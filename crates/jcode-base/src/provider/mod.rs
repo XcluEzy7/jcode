@@ -223,12 +223,17 @@ fn direct_openai_compatible_profile_routes(
             continue;
         }
 
+        let route_detail = crate::provider_catalog::openai_compatible_profile_model_route_detail(
+            &resolved.id,
+            &model,
+            &detail,
+        );
         routes.push(ModelRoute {
             model,
             provider: provider.clone(),
             api_method: api_method.clone(),
             available: true,
-            detail: detail.clone(),
+            detail: route_detail,
             cheapness: None,
         });
     }

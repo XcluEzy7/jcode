@@ -52,4 +52,16 @@ fn synthetic_runtime_identity_and_image_capabilities_are_specific() {
         .set_model("syn:small:vision")
         .expect("vision model");
     assert!(provider.supports_image_input());
+
+    let routes = provider.model_routes();
+    let vision = routes
+        .iter()
+        .find(|route| route.model == "syn:small:vision")
+        .expect("vision route");
+    assert!(vision.detail.contains("role: fast vision, image input"));
+    assert!(
+        vision
+            .detail
+            .contains("billing: Synthetic subscription or usage-based API credits")
+    );
 }
