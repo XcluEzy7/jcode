@@ -71,7 +71,9 @@ fn test_replace_latest_tool_display_message_updates_latest_match_and_bumps_versi
         id: "tool-1".to_string(),
         name: "read".to_string(),
         input: serde_json::json!({"file_path": "src/main.rs"}),
-        intent: None, thought_signature: None, };
+        intent: None,
+        thought_signature: None,
+    };
 
     app.push_display_message(DisplayMessage {
         role: "tool".to_string(),
@@ -331,6 +333,39 @@ fn test_handle_server_event_compaction_mode_changed_updates_remote_mode() {
 }
 
 #[test]
+fn test_handle_server_event_dynamic_context_zones_confirms_shared_server_update() {
+    let mut app = create_test_app();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    let mut remote = crate::tui::backend::RemoteConnection::dummy();
+
+    app.handle_server_event(
+        crate::protocol::ServerEvent::DynamicCompactionConfig {
+            id: 8,
+            config: crate::config::DynamicCompactionConfig {
+                prepare_at: 0.45,
+                compact_at: 0.65,
+                rescue_at: 0.85,
+            },
+            updated: true,
+            error: None,
+        },
+        &mut remote,
+    );
+
+    assert_eq!(
+        app.status_notice(),
+        Some("Context zones: 45/65/85%".to_string())
+    );
+    let last = app.display_messages().last().expect("missing response");
+    assert_eq!(last.role, "system");
+    assert_eq!(
+        last.content,
+        "✓ Dynamic context zones → prepare 45% · compact 65% · rescue 85%\nApplied to this session and saved as the shared server default. Use /compact mode dynamic to compact at the configured compact zone."
+    );
+}
+
+#[test]
 fn test_tool_done_preserves_sibling_streaming_tool_inputs_and_intents() {
     // When one assistant message emits multiple tool calls, ToolDone for the
     // first call must not wipe the parsed input/intent of siblings that are
@@ -421,11 +456,7 @@ fn test_tool_done_preserves_sibling_streaming_tool_inputs_and_intents() {
         .display_messages()
         .iter()
         .rev()
-        .find(|dm| {
-            dm.tool_data
-                .as_ref()
-                .is_some_and(|td| td.id == "tool_b")
-        })
+        .find(|dm| dm.tool_data.as_ref().is_some_and(|td| td.id == "tool_b"))
         .expect("missing tool_b display message");
     let tool_b = tool_b_msg.tool_data.as_ref().unwrap();
     assert_eq!(tool_b.intent.as_deref(), Some("Fetch page B"));

@@ -2050,13 +2050,41 @@ async fn handle_remote_key_internal(
                     return Ok(());
                 }
 
+                if let Some(zones) = trimmed.strip_prefix("/context zones") {
+                    let zones = zones.trim();
+                    if zones.is_empty() || zones == "status" {
+                        app.push_display_message(DisplayMessage::system(
+                            "Requesting Dynamic context zones from the shared server..."
+                                .to_string(),
+                        ));
+                        remote.get_dynamic_compaction_config().await?;
+                        return Ok(());
+                    }
+
+                    let config = if zones.eq_ignore_ascii_case("default") {
+                        crate::config::DynamicCompactionConfig::default()
+                    } else {
+                        match super::super::state_ui::parse_dynamic_context_zones(zones) {
+                            Ok(config) => config,
+                            Err(error) => {
+                                app.push_display_message(DisplayMessage::error(format!(
+                                    "Invalid dynamic context zones: {error}\nUsage: /context zones <prepare> <compact> <rescue>\nExample: /context zones 40% 60% 80%"
+                                )));
+                                return Ok(());
+                            }
+                        }
+                    };
+                    remote.set_dynamic_compaction_config(config).await?;
+                    return Ok(());
+                }
+
                 if trimmed == "/compact mode" || trimmed == "/compact mode status" {
                     let mode = app
                         .remote_compaction_mode
                         .clone()
                         .unwrap_or(crate::config::CompactionMode::Reactive);
                     app.push_display_message(DisplayMessage::system(format!(
-                        "Compaction mode: {}\nAvailable: reactive, proactive, semantic\nUse /compact mode <mode> to change it for this session.",
+                        "Compaction mode: {}\nAvailable: reactive, proactive, semantic, dynamic\nUse /compact mode <mode> to change it for this session.\nUse /context zones to view or edit Dynamic mode thresholds.",
                         mode.as_str()
                     )));
                     return Ok(());
@@ -2066,7 +2094,8 @@ async fn handle_remote_key_internal(
                     let mode_str = mode_str.trim();
                     let Some(mode) = crate::config::CompactionMode::parse(mode_str) else {
                         app.push_display_message(DisplayMessage::error(
-                            "Usage: /compact mode <reactive|proactive|semantic>".to_string(),
+                            "Usage: /compact mode <reactive|proactive|semantic|dynamic>"
+                                .to_string(),
                         ));
                         return Ok(());
                     };

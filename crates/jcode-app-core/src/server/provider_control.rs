@@ -980,6 +980,150 @@ fn spawn_deferred_set_compaction_mode(
     });
 }
 
+/// Return the Dynamic context thresholds currently active for this session.
+/// The server is authoritative here because a remote client can connect to a
+/// different JCODE_HOME than the one it runs from.
+pub(super) async fn handle_get_dynamic_compaction_config(
+    id: u64,
+    agent: &Arc<Mutex<Agent>>,
+    client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
+) {
+    if let Ok(agent_guard) = agent.try_lock() {
+        let registry = agent_guard.registry();
+        drop(agent_guard);
+        send_dynamic_compaction_config(id, registry, false, None, client_event_tx).await;
+    } else {
+        spawn_deferred_get_dynamic_compaction_config(
+            id,
+            Arc::clone(agent),
+            client_event_tx.clone(),
+        );
+    }
+}
+
+/// Update Dynamic thresholds for the active session and persist them as the
+/// global server default used by future sessions.
+pub(super) async fn handle_set_dynamic_compaction_config(
+    id: u64,
+    config: crate::config::DynamicCompactionConfig,
+    agent: &Arc<Mutex<Agent>>,
+    client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
+) {
+    if let Ok(agent_guard) = agent.try_lock() {
+        let registry = agent_guard.registry();
+        drop(agent_guard);
+        apply_set_dynamic_compaction_config(id, config, registry, client_event_tx).await;
+    } else {
+        spawn_deferred_set_dynamic_compaction_config(
+            id,
+            config,
+            Arc::clone(agent),
+            client_event_tx.clone(),
+        );
+    }
+}
+
+async fn send_dynamic_compaction_config(
+    id: u64,
+    registry: crate::tool::Registry,
+    updated: bool,
+    error: Option<String>,
+    client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
+) {
+    let config = registry.compaction().read().await.dynamic_config().clone();
+    if client_event_tx
+        .send(ServerEvent::DynamicCompactionConfig {
+            id,
+            config,
+            updated,
+            error,
+        })
+        .is_err()
+    {
+        crate::logging::event_warn(
+            "SERVER_DYNAMIC_COMPACTION_CONFIG_SEND_FAILED",
+            vec![("request_id", id.to_string())],
+        );
+    }
+}
+
+async fn apply_set_dynamic_compaction_config(
+    id: u64,
+    config: crate::config::DynamicCompactionConfig,
+    registry: crate::tool::Registry,
+    client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
+) {
+    if let Err(error) = config.validate() {
+        send_dynamic_compaction_config(id, registry, false, Some(error), client_event_tx).await;
+        return;
+    }
+
+    let result = {
+        let compaction = registry.compaction();
+        let mut manager = compaction.write().await;
+        let prior = manager.dynamic_config().clone();
+        if let Err(error) = manager.set_dynamic_config(config.clone()) {
+            Err(anyhow::Error::msg(error))
+        } else if let Err(error) = crate::config::Config::set_dynamic_compaction(config) {
+            // Saving the global default is part of this command's contract. Do
+            // not leave a one-session override behind when the persisted update
+            // failed.
+            if let Err(rollback_error) = manager.set_dynamic_config(prior) {
+                crate::logging::event_warn(
+                    "SERVER_DYNAMIC_COMPACTION_CONFIG_ROLLBACK_FAILED",
+                    vec![("reason", rollback_error)],
+                );
+            }
+            Err(error)
+        } else {
+            Ok::<(), anyhow::Error>(())
+        }
+    };
+
+    match result {
+        Ok(()) => send_dynamic_compaction_config(id, registry, true, None, client_event_tx).await,
+        Err(error) => {
+            send_dynamic_compaction_config(
+                id,
+                registry,
+                false,
+                Some(error.to_string()),
+                client_event_tx,
+            )
+            .await;
+        }
+    }
+}
+
+fn spawn_deferred_get_dynamic_compaction_config(
+    id: u64,
+    agent: Arc<Mutex<Agent>>,
+    client_event_tx: mpsc::UnboundedSender<ServerEvent>,
+) {
+    tokio::spawn(async move {
+        let registry = agent.lock().await.registry();
+        send_dynamic_compaction_config(id, registry, false, None, &client_event_tx).await;
+    });
+}
+
+fn spawn_deferred_set_dynamic_compaction_config(
+    id: u64,
+    config: crate::config::DynamicCompactionConfig,
+    agent: Arc<Mutex<Agent>>,
+    client_event_tx: mpsc::UnboundedSender<ServerEvent>,
+) {
+    let queued_at = log_provider_control_deferred("set_dynamic_compaction_config", id);
+    tokio::spawn(async move {
+        let registry = {
+            let agent_guard = agent.lock().await;
+            log_provider_control_lock_acquired("set_dynamic_compaction_config", id, queued_at);
+            agent_guard.registry()
+        };
+        apply_set_dynamic_compaction_config(id, config, registry, &client_event_tx).await;
+        log_provider_control_completed("set_dynamic_compaction_config", id, queued_at);
+    });
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn handle_notify_auth_changed(
     id: u64,

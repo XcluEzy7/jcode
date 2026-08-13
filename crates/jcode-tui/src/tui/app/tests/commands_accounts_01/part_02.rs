@@ -97,10 +97,7 @@ fn test_alignment_command_persists_and_applies_immediately() {
 
         let last = app.display_messages().last().expect("missing response");
         assert_eq!(last.role, "system");
-        assert!(
-            last.content
-                .contains("Saved default alignment: centered")
-        );
+        assert!(last.content.contains("Saved default alignment: centered"));
     });
 }
 
@@ -117,10 +114,7 @@ fn test_alignment_status_shows_current_and_saved_defaults() {
 
         let last = app.display_messages().last().expect("missing response");
         assert_eq!(last.role, "system");
-        assert!(
-            last.content
-                .contains("Alignment is currently centered.")
-        );
+        assert!(last.content.contains("Alignment is currently centered."));
         assert!(last.content.contains("Saved default: left-aligned."));
         assert!(last.content.contains("/alignment centered"));
         assert!(last.content.contains("Alt+C"));
@@ -239,7 +233,10 @@ fn test_subscription_command_shows_jcode_status_scaffold() {
     assert!(msg.content.contains("GPT-5.6 Sol"));
     assert!(!msg.content.contains("$10/mo"));
     assert!(!msg.content.contains("usable inference budget"));
-    assert!(!msg.content.contains("Claude Fable 5 - claude-fable-5 [Ultra]"));
+    assert!(
+        !msg.content
+            .contains("Claude Fable 5 - claude-fable-5 [Ultra]")
+    );
 }
 
 #[test]
@@ -342,4 +339,52 @@ fn test_usage_enter_requests_report_with_inline_view() {
         Some("usage")
     );
     assert!(app.usage_report_refreshing);
+}
+
+#[test]
+fn context_zones_command_applies_to_the_live_session_and_persists_the_default() {
+    with_temp_jcode_home(|| {
+        let mut app = create_test_app();
+        app.input = "/context zones 45% 65% 85%".to_string();
+
+        app.submit_input();
+
+        let saved = crate::config::Config::load().compaction.dynamic;
+        assert_eq!(saved.prepare_at, 0.45);
+        assert_eq!(saved.compact_at, 0.65);
+        assert_eq!(saved.rescue_at, 0.85);
+
+        let manager = app.registry.compaction();
+        let manager = manager.try_read().expect("compaction manager available");
+        assert_eq!(manager.dynamic_config(), &saved);
+        drop(manager);
+
+        assert_eq!(
+            app.status_notice(),
+            Some("Context zones: 45/65/85%".to_string())
+        );
+        let response = app
+            .display_messages()
+            .last()
+            .expect("configuration response");
+        assert_eq!(response.role, "system");
+        assert!(response.content.contains("Applied to this session"));
+        assert!(response.content.contains("/compact mode dynamic"));
+    });
+}
+
+#[test]
+fn context_zones_command_rejects_unordered_thresholds_without_persisting_them() {
+    with_temp_jcode_home(|| {
+        let original = crate::config::Config::load().compaction.dynamic;
+        let mut app = create_test_app();
+        app.input = "/context zones 70% 60% 80%".to_string();
+
+        app.submit_input();
+
+        assert_eq!(crate::config::Config::load().compaction.dynamic, original);
+        let response = app.display_messages().last().expect("validation response");
+        assert_eq!(response.role, "error");
+        assert!(response.content.contains("Invalid dynamic context zones"));
+    });
 }

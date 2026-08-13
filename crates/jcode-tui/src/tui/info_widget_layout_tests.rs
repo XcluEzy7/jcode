@@ -118,6 +118,7 @@ fn contended_data() -> InfoWidgetData {
             active_messages: 6,
             summary_chars: 500,
             mode: "auto".to_string(),
+            dynamic_zone: None,
         }),
         git_info: Some(GitInfo {
             branch: "master".to_string(),

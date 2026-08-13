@@ -1,8 +1,8 @@
 use super::{
-    BackgroundInfo, CacheHitInfo, CacheMissAttribution, GraphEdge, GraphNode, InfoWidgetData,
-    Margins, MemoryActivity, MemoryEvent, MemoryEventKind, MemoryInfo, MemoryState, PipelineState,
-    StepStatus, SwarmInfo, UsageInfo, UsageProvider, WidgetKind, calculate_placements,
-    calculate_widget_height, effective_prompt_tokens, occasional_status_tip,
+    BackgroundInfo, CacheHitInfo, CacheMissAttribution, CompactionInfo, GraphEdge, GraphNode,
+    InfoWidgetData, Margins, MemoryActivity, MemoryEvent, MemoryEventKind, MemoryInfo, MemoryState,
+    PipelineState, StepStatus, SwarmInfo, UsageInfo, UsageProvider, WidgetKind,
+    calculate_placements, calculate_widget_height, effective_prompt_tokens, occasional_status_tip,
     render_kv_cache_widget, render_memory_compact, render_memory_widget, render_model_widget,
     render_todos_compact, render_todos_expanded, render_todos_widget, render_usage_compact,
     render_usage_widget, swarm_plan_todos, truncate_smart,
@@ -1267,6 +1267,39 @@ fn render_context_compact_prefers_observed_token_usage_for_label() {
     assert!(
         !text.contains("100k/200k"),
         "should not fall back to char estimate when observed tokens exist: {text}"
+    );
+}
+
+#[test]
+fn render_context_compact_labels_the_dynamic_context_health_zone() {
+    let data = InfoWidgetData {
+        context_info: Some(crate::prompt::ContextInfo {
+            total_chars: 240_000,
+            ..Default::default()
+        }),
+        context_limit: Some(100_000),
+        observed_context_tokens: Some(60_000),
+        compaction_info: Some(CompactionInfo {
+            is_compacting: false,
+            compacted_messages: 0,
+            active_messages: 12,
+            summary_chars: 0,
+            mode: "dynamic".to_string(),
+            dynamic_zone: Some("compact".to_string()),
+        }),
+        ..Default::default()
+    };
+
+    let lines = super::render_context_compact(&data, Rect::new(0, 0, 50, 1));
+    let text: String = lines[0]
+        .spans
+        .iter()
+        .map(|span| span.content.as_ref())
+        .collect();
+
+    assert!(
+        text.contains("Context/compact"),
+        "expected zone label: {text}"
     );
 }
 

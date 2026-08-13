@@ -663,6 +663,8 @@ pub struct CompactionInfo {
     pub active_messages: usize,
     pub summary_chars: usize,
     pub mode: String,
+    /// Dynamic context-health zone, when the active session uses Dynamic mode.
+    pub dynamic_zone: Option<String>,
 }
 
 impl InfoWidgetData {
@@ -1833,8 +1835,9 @@ fn render_context_widget(data: &InfoWidgetData, inner: Rect) -> Vec<Line<'static
         .map(|t| t as usize)
         .unwrap_or_else(|| info.estimated_tokens());
     let limit_tokens = data.context_limit.unwrap_or(DEFAULT_CONTEXT_LIMIT).max(1);
+    let label = context_widget_label(data);
     vec![render_context_usage_line(
-        "Context",
+        label.as_str(),
         used_tokens,
         limit_tokens,
         inner.width,
@@ -2210,16 +2213,30 @@ fn render_context_compact(data: &InfoWidgetData, inner: Rect) -> Vec<Line<'stati
         .map(|t| t as usize)
         .unwrap_or_else(|| info.estimated_tokens());
     let limit_tokens = data.context_limit.unwrap_or(DEFAULT_CONTEXT_LIMIT).max(1);
-    let label = if data.is_compacting {
-        "Context📦"
-    } else {
-        "Context"
-    };
+    let label = context_widget_label(data);
 
     vec![render_context_usage_line(
-        label,
+        label.as_str(),
         used_tokens,
         limit_tokens,
         inner.width,
     )]
+}
+
+fn context_widget_label(data: &InfoWidgetData) -> String {
+    let mut label = if data.is_compacting {
+        "Context📦"
+    } else {
+        "Context"
+    }
+    .to_string();
+    if let Some(zone) = data
+        .compaction_info
+        .as_ref()
+        .and_then(|info| info.dynamic_zone.as_deref())
+    {
+        label.push('/');
+        label.push_str(zone);
+    }
+    label
 }

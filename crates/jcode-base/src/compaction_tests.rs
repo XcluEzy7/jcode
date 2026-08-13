@@ -146,6 +146,93 @@ fn test_should_compact_uses_observed_tokens() {
 }
 
 #[test]
+fn dynamic_mode_uses_configured_compact_threshold_and_reports_zones() {
+    let mut manager = CompactionManager::new().with_budget(100_000);
+    manager.set_mode(crate::config::CompactionMode::Dynamic);
+    manager
+        .set_dynamic_config(crate::config::DynamicCompactionConfig {
+            prepare_at: 0.40,
+            compact_at: 0.60,
+            rescue_at: 0.80,
+        })
+        .expect("ordered thresholds should be accepted");
+
+    let mut messages = Vec::new();
+    for _ in 0..12 {
+        messages.push(make_text_message(Role::User, "dynamic context"));
+        manager.notify_message_added();
+    }
+
+    manager.update_observed_input_tokens(59_900);
+    assert_eq!(
+        manager.dynamic_context_zone_with(&messages),
+        crate::config::DynamicContextZone::Prepare
+    );
+    assert!(
+        !manager.should_compact_with(&messages),
+        "Dynamic mode should wait until its configured compact threshold"
+    );
+
+    manager.update_observed_input_tokens(60_000);
+    assert_eq!(
+        manager.dynamic_context_zone_with(&messages),
+        crate::config::DynamicContextZone::Compact
+    );
+    assert!(
+        manager.should_compact_with(&messages),
+        "Dynamic mode should begin compaction at its configured compact threshold"
+    );
+
+    manager.update_observed_input_tokens(80_000);
+    assert_eq!(
+        manager.dynamic_context_zone_with(&messages),
+        crate::config::DynamicContextZone::Rescue
+    );
+}
+
+#[tokio::test]
+async fn dynamic_mode_starts_existing_background_compaction_at_sixty_percent() {
+    let mut manager = CompactionManager::new().with_budget(100_000);
+    manager.set_mode(crate::config::CompactionMode::Dynamic);
+    manager
+        .set_dynamic_config(crate::config::DynamicCompactionConfig::default())
+        .expect("default dynamic thresholds should be valid");
+
+    let mut messages = Vec::new();
+    for turn in 0..20 {
+        messages.push(make_text_message(Role::User, &format!("turn {turn}")));
+        manager.notify_message_added();
+    }
+    manager.update_observed_input_tokens(60_000);
+
+    let provider: Arc<dyn Provider> = Arc::new(MockSummaryProvider);
+    assert_eq!(
+        manager.ensure_context_fits(&messages, provider),
+        CompactionAction::BackgroundStarted {
+            trigger: "dynamic".to_string(),
+        }
+    );
+    assert!(manager.is_compacting());
+}
+
+#[test]
+fn dynamic_mode_rejects_invalid_session_threshold_updates() {
+    let mut manager = CompactionManager::new();
+    let invalid = crate::config::DynamicCompactionConfig {
+        prepare_at: 0.70,
+        compact_at: 0.60,
+        rescue_at: 0.80,
+    };
+
+    assert!(manager.set_dynamic_config(invalid).is_err());
+    assert_eq!(
+        manager.dynamic_config(),
+        &crate::config::DynamicCompactionConfig::default(),
+        "an invalid update must not replace the prior valid thresholds"
+    );
+}
+
+#[test]
 fn test_messages_for_api_no_summary() {
     let mut manager = CompactionManager::new();
     let messages = vec![

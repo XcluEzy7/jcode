@@ -33,7 +33,10 @@ fn test_soft_interrupt_images_roundtrip_and_legacy_default() -> Result<()> {
         return Err(anyhow!("wrong request type"));
     };
     assert_eq!(content, "look at this");
-    assert_eq!(images, vec![("image/png".to_string(), "ZmFrZQ==".to_string())]);
+    assert_eq!(
+        images,
+        vec![("image/png".to_string(), "ZmFrZQ==".to_string())]
+    );
     assert!(urgent);
 
     let legacy = r#"{"type":"soft_interrupt","id":3,"content":"legacy","urgent":false}"#;
@@ -62,6 +65,55 @@ fn test_compacted_history_request_roundtrip() -> Result<()> {
         return Err(anyhow!("wrong request type"));
     };
     assert_eq!(visible_messages, 64);
+    Ok(())
+}
+
+#[test]
+fn dynamic_compaction_config_request_and_event_roundtrip() -> Result<()> {
+    let config = jcode_config_types::DynamicCompactionConfig {
+        prepare_at: 0.45,
+        compact_at: 0.65,
+        rescue_at: 0.85,
+    };
+    let request = Request::SetDynamicCompactionConfig {
+        id: 17,
+        config: config.clone(),
+    };
+    let json = serde_json::to_string(&request)?;
+    assert!(json.contains("\"type\":\"set_dynamic_compaction_config\""));
+    let decoded = parse_request_json(&json)?;
+    let Request::SetDynamicCompactionConfig {
+        id,
+        config: decoded_config,
+    } = decoded
+    else {
+        return Err(anyhow!("wrong request type"));
+    };
+    assert_eq!(id, 17);
+    assert_eq!(decoded_config, config);
+
+    let event = ServerEvent::DynamicCompactionConfig {
+        id,
+        config,
+        updated: true,
+        error: None,
+    };
+    let encoded = encode_event(&event);
+    assert!(encoded.contains("\"type\":\"dynamic_compaction_config\""));
+    let decoded = parse_event_json(encoded.trim())?;
+    let ServerEvent::DynamicCompactionConfig {
+        id,
+        config,
+        updated,
+        error,
+    } = decoded
+    else {
+        return Err(anyhow!("wrong event type"));
+    };
+    assert_eq!(id, 17);
+    assert_eq!(config.compact_at, 0.65);
+    assert!(updated);
+    assert_eq!(error, None);
     Ok(())
 }
 
@@ -144,10 +196,15 @@ fn test_notify_auth_changed_typed_auth_payload_roundtrip() -> Result<()> {
     assert!(!prefer_strongest);
     let auth = auth.expect("typed auth payload should roundtrip");
     assert_eq!(auth.provider.as_str(), "cerebras");
-    assert_eq!(auth.credential_source, Some(AuthCredentialSource::ApiKeyFile));
+    assert_eq!(
+        auth.credential_source,
+        Some(AuthCredentialSource::ApiKeyFile)
+    );
     assert_eq!(auth.auth_method, Some(AuthMethod::RemoteTuiPasteApiKey));
     assert_eq!(
-        auth.expected_runtime.as_ref().map(RuntimeProviderKey::as_str),
+        auth.expected_runtime
+            .as_ref()
+            .map(RuntimeProviderKey::as_str),
         Some("openai-compatible")
     );
     assert_eq!(

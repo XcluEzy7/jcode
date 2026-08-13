@@ -1395,19 +1395,30 @@ impl crate::tui::TuiState for App {
         let workspace_animation_tick = self.app_started.elapsed().as_millis() as u64 / 180;
 
         let compaction_info = if !self.is_remote && self.provider.uses_jcode_compaction() {
+            let provider_messages = self.materialized_provider_messages();
             let compaction = self.registry.compaction();
             compaction.try_read().ok().and_then(|manager| {
                 let compacted_messages = manager.compacted_count();
                 let summary_chars = manager.summary_chars();
                 let is_compacting = manager.is_compacting();
-                (is_compacting || compacted_messages > 0 || summary_chars > 0).then(|| {
-                    crate::tui::info_widget::CompactionInfo {
-                        is_compacting,
-                        compacted_messages,
-                        active_messages: manager.active_messages_count(),
-                        summary_chars,
-                        mode: manager.mode().as_str().to_string(),
-                    }
+                let mode = manager.mode();
+                let dynamic_zone = (mode == crate::config::CompactionMode::Dynamic).then(|| {
+                    manager
+                        .dynamic_context_zone_with(&provider_messages)
+                        .as_str()
+                        .to_string()
+                });
+                (is_compacting
+                    || compacted_messages > 0
+                    || summary_chars > 0
+                    || dynamic_zone.is_some())
+                .then(|| crate::tui::info_widget::CompactionInfo {
+                    is_compacting,
+                    compacted_messages,
+                    active_messages: manager.active_messages_count(),
+                    summary_chars,
+                    mode: mode.as_str().to_string(),
+                    dynamic_zone,
                 })
             })
         } else {

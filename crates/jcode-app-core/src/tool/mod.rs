@@ -9,6 +9,7 @@ mod communicate;
 #[cfg(target_os = "macos")]
 mod computer;
 mod config_edit_notice;
+mod context_recall;
 mod conversation_search;
 mod debug_socket;
 mod discover;
@@ -265,6 +266,12 @@ impl Registry {
                 &mut timings,
                 "session_search",
                 session_search::SessionSearchTool::new,
+            );
+            Self::insert_tool_timed(
+                &mut m,
+                &mut timings,
+                "context_recall",
+                context_recall::ContextRecallTool::new,
             );
             Self::insert_tool_timed(&mut m, &mut timings, "memory", memory::MemoryTool::new);
             Self::insert_tool_timed(

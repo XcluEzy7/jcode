@@ -1745,6 +1745,66 @@ fn build_skills_report(app: &App) -> String {
     out.trim_end().to_string()
 }
 
+fn parse_dynamic_context_fraction(raw: &str) -> Result<f32, String> {
+    let raw = raw.trim();
+    let (number, explicit_percent) = match raw.strip_suffix('%') {
+        Some(number) => (number.trim(), true),
+        None => (raw, false),
+    };
+    let mut value = number
+        .parse::<f32>()
+        .map_err(|_| format!("`{raw}` is not a number"))?;
+    if explicit_percent || value > 1.0 {
+        value /= 100.0;
+    }
+    if !(0.0 < value && value < 1.0) {
+        return Err(format!(
+            "`{raw}` must be between 0 and 1, or a percentage between 0% and 100%"
+        ));
+    }
+    Ok(value)
+}
+
+pub(super) fn parse_dynamic_context_zones(
+    input: &str,
+) -> Result<crate::config::DynamicCompactionConfig, String> {
+    let mut values = input.split_whitespace();
+    let prepare_at = values
+        .next()
+        .ok_or_else(|| "missing prepare zone".to_string())
+        .and_then(parse_dynamic_context_fraction)?;
+    let compact_at = values
+        .next()
+        .ok_or_else(|| "missing compact zone".to_string())
+        .and_then(parse_dynamic_context_fraction)?;
+    let rescue_at = values
+        .next()
+        .ok_or_else(|| "missing rescue zone".to_string())
+        .and_then(parse_dynamic_context_fraction)?;
+    if let Some(extra) = values.next() {
+        return Err(format!("unexpected extra value `{extra}`"));
+    }
+
+    let dynamic = crate::config::DynamicCompactionConfig {
+        prepare_at,
+        compact_at,
+        rescue_at,
+    };
+    dynamic.validate()?;
+    Ok(dynamic)
+}
+
+pub(super) fn dynamic_context_zones_summary(
+    dynamic: &crate::config::DynamicCompactionConfig,
+) -> String {
+    format!(
+        "prepare {:.0}% · compact {:.0}% · rescue {:.0}%",
+        dynamic.prepare_at * 100.0,
+        dynamic.compact_at * 100.0,
+        dynamic.rescue_at * 100.0,
+    )
+}
+
 pub(super) fn handle_info_command(app: &mut App, trimmed: &str) -> bool {
     if trimmed == "/skills" {
         // Sync from disk first so skills added by agent-side `skill_manage
@@ -1942,6 +2002,92 @@ pub(super) fn handle_info_command(app: &mut App, trimmed: &str) -> bool {
         return true;
     }
 
+    if let Some(zones) = trimmed.strip_prefix("/context zones") {
+        let zones = zones.trim();
+        if app.is_remote {
+            app.push_display_message(DisplayMessage::error(
+                "Dynamic context zones are configured by the shared server. Reconnect locally to edit them, or update [compaction.dynamic] in the server config.toml."
+                    .to_string(),
+            ));
+            return true;
+        }
+
+        let compaction = app.registry.compaction();
+        if zones.is_empty() || zones == "status" {
+            match compaction.try_read() {
+                Ok(manager) => {
+                    let dynamic = manager.dynamic_config();
+                    app.push_display_message(DisplayMessage::system(format!(
+                        "Dynamic context zones: {}\nCurrent mode: {}\n\nUse /context zones <prepare> <compact> <rescue> to update the global default and this session. Values accept decimals (0.4) or percentages (40%).\nUse /context zones default to restore 40% / 60% / 80%.",
+                        dynamic_context_zones_summary(dynamic),
+                        manager.mode().as_str(),
+                    )));
+                }
+                Err(_) => app.push_display_message(DisplayMessage::error(
+                    "Cannot access compaction manager (lock held)".to_string(),
+                )),
+            }
+            return true;
+        }
+
+        let dynamic = if zones.eq_ignore_ascii_case("default") {
+            crate::config::DynamicCompactionConfig::default()
+        } else {
+            match parse_dynamic_context_zones(zones) {
+                Ok(dynamic) => dynamic,
+                Err(error) => {
+                    app.push_display_message(DisplayMessage::error(format!(
+                        "Invalid dynamic context zones: {error}\nUsage: /context zones <prepare> <compact> <rescue>\nExample: /context zones 40% 60% 80%"
+                    )));
+                    return true;
+                }
+            }
+        };
+
+        match compaction.try_write() {
+            Ok(mut manager) => {
+                let prior = manager.dynamic_config().clone();
+                if let Err(error) = manager.set_dynamic_config(dynamic.clone()) {
+                    app.push_display_message(DisplayMessage::error(format!(
+                        "Cannot apply dynamic context zones: {error}"
+                    )));
+                    return true;
+                }
+                if let Err(error) = crate::config::Config::set_dynamic_compaction(dynamic.clone()) {
+                    // Keep the in-memory policy and persisted default atomic from a
+                    // user's perspective: if saving fails, restore the live state.
+                    if let Err(rollback_error) = manager.set_dynamic_config(prior) {
+                        app.push_display_message(DisplayMessage::error(format!(
+                            "Could not save dynamic context zones: {error}\nFailed to restore prior zones: {rollback_error}"
+                        )));
+                        return true;
+                    }
+                    app.push_display_message(DisplayMessage::error(format!(
+                        "Could not save dynamic context zones: {error}"
+                    )));
+                    return true;
+                }
+
+                let mode = manager.mode().as_str();
+                app.push_display_message(DisplayMessage::system(format!(
+                    "✓ Dynamic context zones → {}\nApplied to this session and saved as the global default. Current mode: {}. Use /compact mode dynamic to compact at the configured compact zone.",
+                    dynamic_context_zones_summary(&dynamic),
+                    mode,
+                )));
+                app.set_status_notice(format!(
+                    "Context zones: {:.0}/{:.0}/{:.0}%",
+                    dynamic.prepare_at * 100.0,
+                    dynamic.compact_at * 100.0,
+                    dynamic.rescue_at * 100.0,
+                ));
+            }
+            Err(_) => app.push_display_message(DisplayMessage::error(
+                "Cannot access compaction manager (lock held)".to_string(),
+            )),
+        }
+        return true;
+    }
+
     if trimmed == "/context" {
         let cwd = std::env::current_dir()
             .map(|p| p.display().to_string())
@@ -2004,8 +2150,21 @@ pub(super) fn handle_info_command(app: &mut App, trimmed: &str) -> bool {
                     Some(_) => "summary-text",
                     None => "none",
                 };
+                let dynamic_context =
+                    if !app.is_remote && manager.mode() == crate::config::CompactionMode::Dynamic {
+                        let dynamic = manager.dynamic_config();
+                        format!(
+                            "\n- context health: {}\n- dynamic zones: {}",
+                            manager
+                                .dynamic_context_zone_with(&provider_messages)
+                                .as_str(),
+                            dynamic_context_zones_summary(dynamic),
+                        )
+                    } else {
+                        String::new()
+                    };
                 format!(
-                    "- supported: yes\n- mode: {}\n- jcode-managed: {}\n- active summary: {} ({})\n- compacted messages: {}\n- active messages: {}\n- summary chars: {}\n- estimated tokens: {}\n- effective tokens: {}\n- observed tokens: {}\n- usage: {:.1}%\n- compacting now: {}\n- budget: {}",
+                    "- supported: yes\n- mode: {}\n- jcode-managed: {}\n- active summary: {} ({})\n- compacted messages: {}\n- active messages: {}\n- summary chars: {}\n- estimated tokens: {}\n- effective tokens: {}\n- observed tokens: {}\n- usage: {:.1}%\n- compacting now: {}\n- budget: {}{}",
                     mode,
                     if app.provider.uses_jcode_compaction() {
                         "yes"
@@ -2026,6 +2185,7 @@ pub(super) fn handle_info_command(app: &mut App, trimmed: &str) -> bool {
                     stats.context_usage * 100.0,
                     if stats.is_compacting { "yes" } else { "no" },
                     manager.token_budget(),
+                    dynamic_context,
                 )
             } else {
                 "- supported: yes\n- state: unavailable (compaction manager busy)".to_string()
@@ -2210,4 +2370,32 @@ pub(super) fn handle_info_command(app: &mut App, trimmed: &str) -> bool {
     }
 
     false
+}
+
+#[cfg(test)]
+mod dynamic_context_tests {
+    use super::{parse_dynamic_context_fraction, parse_dynamic_context_zones};
+
+    #[test]
+    fn parses_percent_and_decimal_dynamic_context_zones() {
+        let zones = parse_dynamic_context_zones("40% 0.6 80").expect("valid zones");
+
+        assert_eq!(zones.prepare_at, 0.40);
+        assert_eq!(zones.compact_at, 0.60);
+        assert_eq!(zones.rescue_at, 0.80);
+    }
+
+    #[test]
+    fn rejects_unordered_dynamic_context_zones() {
+        let error = parse_dynamic_context_zones("70% 60% 80%").expect_err("unordered zones");
+
+        assert!(error.contains("prepare_at < compact_at"), "{error}");
+    }
+
+    #[test]
+    fn rejects_invalid_dynamic_context_fraction() {
+        let error = parse_dynamic_context_fraction("0%").expect_err("zero is invalid");
+
+        assert!(error.contains("between 0 and 1"), "{error}");
+    }
 }

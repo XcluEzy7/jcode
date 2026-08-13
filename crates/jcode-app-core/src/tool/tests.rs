@@ -95,6 +95,21 @@ async fn subagent_tool_is_not_registered() {
     );
 }
 
+#[tokio::test]
+async fn context_recall_is_registered_for_compacted_sessions() {
+    let provider: Arc<dyn Provider> = Arc::new(MockProvider);
+    let registry = Registry::new(provider).await;
+
+    assert!(
+        registry
+            .tool_names()
+            .await
+            .iter()
+            .any(|name| name == "context_recall"),
+        "agents need context_recall to recover exact persisted evidence after compaction"
+    );
+}
+
 struct BareSchemaTool;
 
 #[async_trait]

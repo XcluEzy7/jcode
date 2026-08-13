@@ -812,6 +812,28 @@ impl RemoteConnection {
         self.send_request(request).await
     }
 
+    /// Read the server-authoritative Dynamic compaction thresholds.
+    pub async fn get_dynamic_compaction_config(&mut self) -> Result<()> {
+        let request = Request::GetDynamicCompactionConfig {
+            id: self.next_request_id,
+        };
+        self.next_request_id += 1;
+        self.send_request(request).await
+    }
+
+    /// Update Dynamic compaction thresholds on the server and persist its default.
+    pub async fn set_dynamic_compaction_config(
+        &mut self,
+        config: crate::config::DynamicCompactionConfig,
+    ) -> Result<()> {
+        let request = Request::SetDynamicCompactionConfig {
+            id: self.next_request_id,
+            config,
+        };
+        self.next_request_id += 1;
+        self.send_request(request).await
+    }
+
     /// Set or clear the custom session display title on the server.
     pub async fn rename_session(&mut self, title: Option<String>) -> Result<()> {
         let request = Request::RenameSession {

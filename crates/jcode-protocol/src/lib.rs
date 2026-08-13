@@ -606,6 +606,8 @@ impl Request {
             Request::SetPremiumMode { id, .. } => *id,
             Request::SetFeature { id, .. } => *id,
             Request::SetCompactionMode { id, .. } => *id,
+            Request::GetDynamicCompactionConfig { id } => *id,
+            Request::SetDynamicCompactionConfig { id, .. } => *id,
             Request::RenameSession { id, .. } => *id,
             Request::Split { id } => *id,
             Request::Transfer { id } => *id,

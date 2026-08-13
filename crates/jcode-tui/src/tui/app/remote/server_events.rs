@@ -2409,6 +2409,39 @@ pub(in crate::tui::app) fn handle_server_event(
             }
             false
         }
+        ServerEvent::DynamicCompactionConfig {
+            config,
+            updated,
+            error,
+            ..
+        } => {
+            if let Some(err) = error {
+                app.push_display_message(DisplayMessage::error(format!(
+                    "Failed to update Dynamic context zones: {}",
+                    err
+                )));
+            } else {
+                let zones = super::super::state_ui::dynamic_context_zones_summary(&config);
+                if updated {
+                    app.push_display_message(DisplayMessage::system(format!(
+                        "✓ Dynamic context zones → {}\nApplied to this session and saved as the shared server default. Use /compact mode dynamic to compact at the configured compact zone.",
+                        zones
+                    )));
+                    app.set_status_notice(format!(
+                        "Context zones: {:.0}/{:.0}/{:.0}%",
+                        config.prepare_at * 100.0,
+                        config.compact_at * 100.0,
+                        config.rescue_at * 100.0,
+                    ));
+                } else {
+                    app.push_display_message(DisplayMessage::system(format!(
+                        "Dynamic context zones on the shared server: {}\nUse /context zones <prepare> <compact> <rescue> to update them. Values accept decimals (0.4) or percentages (40%).",
+                        zones
+                    )));
+                }
+            }
+            false
+        }
         ServerEvent::SoftInterruptInjected {
             content,
             display_role,

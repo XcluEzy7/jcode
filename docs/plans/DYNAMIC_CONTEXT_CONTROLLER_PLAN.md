@@ -1,6 +1,9 @@
 # Plan: Built-in Dynamic Context Controller
 
-> Status: research-complete proposal. No runtime behavior has been changed.
+> Status: V1 implemented. Dynamic-zone scheduling, TUI controls, and bounded
+> canonical-history recall are live in this branch. Outbound projection,
+> deterministic tool-result pruning, and manual shake remain planned follow-up
+> work.
 >
 > Companion research: [`.survey/dynamic-context-management/`](../../.survey/dynamic-context-management/).
 
@@ -8,7 +11,10 @@
 
 - **Packet:** feature slice
 - **Domain:** developer workflow and TUI
-- **Confidence:** medium. Jcode's extension seams are verified, but provider-cache behavior and native-compaction compatibility need measured implementation evidence before the feature becomes a default.
+- **Confidence:** medium. The V1 scheduling and recall seams are covered by
+  focused tests. Provider-cache behavior, native-compaction compatibility, and
+  any output projection need real-session measurements before Dynamic becomes
+  the global default or pruning is enabled.
 
 ## Decision summary
 
@@ -16,7 +22,10 @@ Build this into Jcode as a **Dynamic Context Controller** rather than embedding 
 
 1. **Default policy inside Dynamic mode:** `prepare = 40%`, `compact = 60%`, `rescue = 80%` of the effective context budget.
 2. **Initial shipped default:** retain Jcode's current `reactive` compaction mode. Dynamic mode is opt-in for the first release, but its default compact trigger is **60%**. Promote Dynamic to the global default only after real-session measurements show it helps without unacceptable cache, quality, or provider regressions.
-3. **Canonical session history remains immutable.** Automatic actions only transform an outbound provider projection. V1 recall is exact for canonical persisted content. Recovering tool output beyond Jcode's existing history cap requires a separately designed archive before it can be promised.
+3. **Canonical session history remains immutable.** V1 reuses Jcode's existing
+   summary projection and adds bounded recall of preserved non-private canonical
+   evidence. Recovering tool output beyond Jcode's existing history cap requires
+   a separately designed archive before it can be promised.
 4. **The controller is deterministic.** It chooses an action at a safe boundary. The agent must not be instructed to call a `vcc` tool to manage its own context.
 5. **Recall is model-callable and exact.** Add `context_recall` as the Jcode-native tool name. A `vcc_recall` compatibility alias can be considered later, but it should not drive the controller.
 6. **Automatic pruning starts conservative.** Superseded reads, duplicate calls, and explicitly low-value old outputs are candidates. Manual or rescue-only shake comes later, after recall and projection invariants are proven.
@@ -51,11 +60,15 @@ Primary local sources: `crates/jcode-compaction-core/src/lib.rs`, `crates/jcode-
 - Jcode's existing tool-history cap remains visible in recalled output. Do not describe recall as raw-output recovery until a session-private archive stores the pre-cap original.
 - A tool-use and its result remain structurally paired in every provider payload.
 - User messages, tool inputs, error outputs, edits, writes, patches, plans, skills, todos, swarm state, and artifact-recovery outputs are protected by default.
-- A visible placeholder names the action, estimated tokens saved, and stable recall reference. Nothing vanishes silently.
+- Existing compaction events remain visible. V2 projection placeholders must
+  name the action, estimated tokens saved, and stable recall reference so
+  nothing vanishes silently.
 - The controller uses `max(estimated tokens, observed provider tokens)` as the effective pressure signal, then handles request-byte pressure separately.
 - Projection changes reset or avoid unsafe provider cache/session state according to existing cache and native-compaction contracts.
 - Restored sessions retain the existing suppression behavior that prevents immediate compaction before a new user message.
-- Dynamic behavior is disabled for subagents initially unless an explicit future setting enables it.
+- V1 uses the normal per-registry compaction manager construction. An explicit
+  per-subagent Dynamic policy is deferred until its cache and cost behavior is
+  measured.
 
 ### Never do automatically in version 1
 
@@ -80,42 +93,54 @@ Primary local sources: `crates/jcode-compaction-core/src/lib.rs`, `crates/jcode-
 
 The three values are a new Dynamic-mode policy and display vocabulary. They must not silently redefine existing `proactive_floor`, the current 80% compaction threshold, warning thresholds, tool-output guards, or the 95% critical threshold. Slice 1 includes an explicit migration map that makes the old and new meanings visible in config help and status output.
 
-## Proposed configuration surface
+## Configuration surface
 
-The exact Rust type names are illustrative. Reuse existing configuration serialization and reload patterns rather than introducing a second settings subsystem.
+V1 uses Jcode's existing configuration serialization and reload patterns rather
+than introducing a second settings subsystem.
 
 ```toml
 [compaction]
-# Existing default remains "reactive" for the initial release.
+# The initial global default remains "reactive". Select "dynamic" to use the
+# Dynamic Context Controller for this server/session.
 mode = "dynamic"
 
 [compaction.dynamic]
-enabled = true
 prepare_at = 0.40
 compact_at = 0.60
 rescue_at = 0.80
-keep_tail_tokens = 16000
-min_prune_savings_tokens = 4000
-manual_shake_keep_tail_tokens = 4000
-apply_to_subagents = false
-protected_tools = [
-  "skill", "todo", "batch", "plan", "write", "edit", "apply_patch",
-  "memory", "swarm"
-]
-protected_file_patterns = []
 ```
+
+`keep_tail_tokens`, `min_prune_savings_tokens`, protected-tool/file lists, and
+an `apply_to_subagents` switch are V2 projection/pruning settings. They are
+intentionally not accepted by V1 because V1 does not prune tool output.
 
 Validation rules:
 
 - `0 < prepare_at < compact_at < rescue_at < 1`.
-- Token minima are positive and bounded against the active context budget.
-- User-message protection and tool-pair protection cannot be disabled by normal TUI editing.
+- Future token minima must be positive and bounded against the active context
+  budget.
+- Future user-message protection and tool-pair protection cannot be disabled by
+  normal TUI editing.
 - Model-specific overrides, if added, are resolved from the same normalized provider/model identity used for context-window overrides.
 - Invalid values preserve the last active config and return a field-specific error in the TUI.
 
 ### TUI Context Health widget
 
-Add a `/context` command that opens a modal or focused panel. It should include:
+V1 adds a live zone label to the existing Context widget and makes the zone
+settings editable with slash commands:
+
+```text
+/compact mode dynamic
+/context zones
+/context zones 40% 60% 80%
+/context zones default
+```
+
+The local TUI updates the live manager and persisted default atomically from
+the user's perspective. A remote client sends the same request to the shared
+server, which is authoritative for both active-session and persisted settings.
+
+A future modal or focused panel should include:
 
 - a live bar labeled `Healthy`, `Prepare`, `Compact`, or `Rescue` using effective provider usage when available;
 - editable percentage fields for prepare, compact, and rescue thresholds;
@@ -124,7 +149,7 @@ Add a `/context` command that opens a modal or focused panel. It should include:
 - global config versus session-preview scope, with model-specific overrides deferred until a stable global flow exists;
 - `Apply`, `Save`, `Reset`, and `Cancel` actions. `Cancel` makes no change.
 
-The widget stages an edit, validates it locally, submits a server-owned configuration transaction, and waits for Jcode's config reload generation. It must not rewrite `config.toml` ad hoc from the renderer. Remote TUI clients send the same request and treat the server as authoritative. Existing `/config edit` remains available as the expert escape hatch.
+It must not rewrite `config.toml` ad hoc from the renderer. Existing `/config edit` remains available as the expert escape hatch.
 
 ## Architecture
 
@@ -191,26 +216,29 @@ The initial projection state is recomputed deterministically for every request. 
 
 Add a stable built-in tool registered at agent/session initialization, not late in a turn, to avoid tool-list cache churn. It is a bounded model tool result, not an unbounded system injection.
 
-Initial parameters:
+V1 parameters:
 
 ```text
 query?: string
-refs?: string[]
-mode?: "recent" | "search" | "files" | "touched"
-page?: integer
-page_size?: integer
-expand?: boolean
+start?: integer
+end?: integer
+max_chars?: integer
 ```
 
 Behavior:
 
-- Searches the current session's canonical history by bounded lexical query, message ID, tool-use ID, file key, or explicit reference.
-- Returns a paged result list first, with exact preserved bytes only on `expand` or explicit refs. The result remains size-bounded, so a large original is recovered in pages rather than recreating the context overflow.
-- Shows stable references and source timestamp/turn metadata.
-- Limits response size and supports a result-count preview so recall itself does not recreate the pressure it solved. A recall response participates in ordinary provider context accounting.
+- Searches the current session's canonical history by bounded lexical query or
+  selects a zero-based message range.
+- Returns only non-private persisted text and tool results, omitting reasoning,
+  images, native OpenAI compaction state, and tool-call inputs.
+- Limits response size so recall itself does not recreate the context pressure
+  it solved. A recall response participates in ordinary provider context
+  accounting.
 - Defaults to the active lineage. Cross-lineage or cross-session search is a future opt-in with explicit privacy and persistence design.
 
-Expose a direct `/context recall` command for users. Do not make compacting a tool. The controller runs automatically and injects one small system reminder after it acts:
+Do not make compacting a tool. The controller runs automatically. A direct
+`/context recall` command and a post-compaction system reminder are future UX
+improvements:
 
 ```text
 Context was compacted or projected at 61% of the configured budget.
@@ -278,11 +306,11 @@ Add optional observe-only hook events after action completion, with a small stru
 
 | Slice | Outcome | Owner role | Dependencies | Ready? |
 |---|---|---|---|---|
-| 1. Data and policy foundation | Configurable zones and a pure policy evaluator with no behavior change | Core Rust | Existing compaction accounting | Yes |
-| 2. Diagnostics and Context Health UI | Zone-aware context widget, `/context` status panel, staged config edits | TUI and protocol | Slice 1, atomic config writer | Mostly |
-| 3. Dynamic compaction trigger | Existing background compaction activates at configured 60% policy point | Core and agent | Slices 1 and 2 | Yes |
+| 1. Data and policy foundation | Configurable zones and Dynamic mode policy evaluator | Core Rust | Existing compaction accounting | Implemented |
+| 2. Diagnostics and Context Health UI | Zone-aware context widget and local/remote `/context zones` edits | TUI and protocol | Slice 1, atomic config writer | Implemented |
+| 3. Dynamic compaction trigger | Existing background compaction activates at configured 60% policy point | Core and agent | Slices 1 and 2 | Implemented |
 | 4. Raw-output archive contract | Decide and test how pre-cap output is retained, scoped, exported, and deleted | Session and security | Retention/privacy design | No, explicit design gate |
-| 5. Exact recall | Stable `context_recall` tool and user command over canonical history and, when present, the archive | Agent and session | Stable message/tool refs, tool registration | Mostly |
+| 5. Exact recall | Stable `context_recall` tool over bounded non-private canonical history | Agent and session | Stable message/tool refs, tool registration | Implemented, archive expansion deferred |
 | 6. Projection engine | Provider-only placeholders and audited candidate selection | Core, agent, provider | Slice 5, cache capability review | No, native-provider design gate |
 | 7. Safe automatic pruning | Superseded-read and duplicate-call rules with cache/recency guards | Core and tools | Slice 6, metadata normalization | No, needs evaluation harness |
 | 8. Manual/rescue shake | Conservative partial-output projection with recall refs | Core and TUI | Slices 5 and 6 | No, needs UX and parser tests |

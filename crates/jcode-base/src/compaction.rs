@@ -1,6 +1,7 @@
 //! Background compaction for conversation context management
 //!
-//! When context reaches 80% of the limit, kicks off background summarization.
+//! When a configured context-health threshold is reached, kicks off background
+//! summarization. Reactive mode uses 80%; Dynamic mode defaults to 60%.
 //! User continues chatting while summary is generated. When ready, seamlessly
 //! swaps in the compacted context.
 //!
@@ -206,7 +207,13 @@ pub struct CompactionManager {
 
 impl CompactionManager {
     pub fn new() -> Self {
-        let cfg = crate::config::config().compaction.clone();
+        let mut cfg = crate::config::config().compaction.clone();
+        if let Err(reason) = cfg.dynamic.validate() {
+            crate::logging::warn(&format!(
+                "[compaction/dynamic] Invalid dynamic thresholds in config ({reason}); using defaults"
+            ));
+            cfg.dynamic = crate::config::DynamicCompactionConfig::default();
+        }
         let mode = cfg.mode.clone();
         Self {
             compacted_count: 0,
@@ -853,6 +860,12 @@ impl CompactionManager {
             CompactionMode::Semantic => {
                 active.len() > RECENT_TURNS_TO_KEEP && self.should_compact_semantic(all_messages)
             }
+            CompactionMode::Dynamic => {
+                self.pending_task.is_none()
+                    && self.context_usage_with(all_messages)
+                        >= self.compaction_config.dynamic.compact_at
+                    && active.len() > RECENT_TURNS_TO_KEEP
+            }
         }
     }
 
@@ -1341,6 +1354,35 @@ impl CompactionManager {
     pub fn set_mode(&mut self, mode: crate::config::CompactionMode) {
         self.mode = mode.clone();
         self.compaction_config.mode = mode;
+    }
+
+    /// Returns the validated Dynamic mode thresholds active for this session.
+    pub fn dynamic_config(&self) -> &crate::config::DynamicCompactionConfig {
+        &self.compaction_config.dynamic
+    }
+
+    /// Updates Dynamic mode thresholds for this session without rewriting the
+    /// process-wide config file. Persistence callers must coordinate a rollback
+    /// if their subsequent config save fails.
+    pub fn set_dynamic_config(
+        &mut self,
+        dynamic: crate::config::DynamicCompactionConfig,
+    ) -> Result<(), String> {
+        dynamic.validate()?;
+        self.compaction_config.dynamic = dynamic;
+        Ok(())
+    }
+
+    /// Returns the configured context-health zone using the effective token
+    /// count. This is display-only for non-Dynamic modes and becomes the action
+    /// policy when Dynamic mode is selected.
+    pub fn dynamic_context_zone_with(
+        &self,
+        all_messages: &[Message],
+    ) -> crate::config::DynamicContextZone {
+        self.compaction_config
+            .dynamic
+            .zone_for_usage(self.context_usage_with(all_messages))
     }
 
     fn mode_trigger_label(&self) -> &'static str {

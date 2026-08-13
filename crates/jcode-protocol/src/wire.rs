@@ -293,6 +293,18 @@ pub enum Request {
         mode: jcode_config_types::CompactionMode,
     },
 
+    /// Read the Dynamic compaction thresholds from the active server session.
+    #[serde(rename = "get_dynamic_compaction_config")]
+    GetDynamicCompactionConfig { id: u64 },
+
+    /// Update Dynamic compaction thresholds for the active session and the
+    /// server's global default for future sessions.
+    #[serde(rename = "set_dynamic_compaction_config")]
+    SetDynamicCompactionConfig {
+        id: u64,
+        config: jcode_config_types::DynamicCompactionConfig,
+    },
+
     /// Set or clear the active session's custom display title.
     #[serde(rename = "rename_session")]
     RenameSession {
@@ -1262,6 +1274,17 @@ pub enum ServerEvent {
     CompactionModeChanged {
         id: u64,
         mode: jcode_config_types::CompactionMode,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+
+    /// Dynamic context-zone configuration from the server. `updated` is false
+    /// for a read-only status request and true after a successful saved update.
+    #[serde(rename = "dynamic_compaction_config")]
+    DynamicCompactionConfig {
+        id: u64,
+        config: jcode_config_types::DynamicCompactionConfig,
+        updated: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },

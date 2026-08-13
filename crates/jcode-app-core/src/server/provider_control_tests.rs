@@ -267,6 +267,7 @@ impl EnvGuard {
         }
         let temp_home = tempfile::tempdir().expect("create temp JCODE_HOME");
         crate::env::set_var("JCODE_HOME", temp_home.path());
+        crate::config::invalidate_config_cache();
         Self {
             saved,
             _temp_home: temp_home,
@@ -284,6 +285,7 @@ impl Drop for EnvGuard {
                 crate::env::remove_var(key);
             }
         }
+        crate::config::invalidate_config_cache();
     }
 }
 
@@ -1390,4 +1392,51 @@ async fn refresh_models_emits_available_models_updated_after_prefetch() {
             && route.provider == "MockAuth"
             && route.api_method == "mock-auth"
     }));
+}
+
+#[tokio::test]
+async fn dynamic_compaction_config_updates_the_active_server_session_and_saved_default() {
+    let _env = EnvGuard::save(&[]);
+    let provider: Arc<dyn Provider> = Arc::new(AuthChangeMockProvider::new());
+    let agent = Arc::new(Mutex::new(Agent::new(provider, Registry::empty())));
+    let (client_event_tx, mut client_event_rx) = mpsc::unbounded_channel();
+    let expected = crate::config::DynamicCompactionConfig {
+        prepare_at: 0.45,
+        compact_at: 0.65,
+        rescue_at: 0.85,
+    };
+
+    handle_set_dynamic_compaction_config(23, expected.clone(), &agent, &client_event_tx).await;
+
+    let event = client_event_rx.recv().await.expect("update response");
+    let ServerEvent::DynamicCompactionConfig {
+        id,
+        config,
+        updated,
+        error,
+    } = event
+    else {
+        panic!("expected dynamic compaction config response");
+    };
+    assert_eq!(id, 23);
+    assert_eq!(config, expected);
+    assert!(updated);
+    assert_eq!(error, None);
+    assert_eq!(crate::config::Config::load().compaction.dynamic, expected);
+
+    handle_get_dynamic_compaction_config(24, &agent, &client_event_tx).await;
+    let event = client_event_rx.recv().await.expect("status response");
+    let ServerEvent::DynamicCompactionConfig {
+        id,
+        config,
+        updated,
+        error,
+    } = event
+    else {
+        panic!("expected dynamic compaction status response");
+    };
+    assert_eq!(id, 24);
+    assert_eq!(config, expected);
+    assert!(!updated);
+    assert_eq!(error, None);
 }

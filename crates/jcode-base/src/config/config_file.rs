@@ -235,6 +235,25 @@ impl Config {
         Ok(())
     }
 
+    /// Update the persisted Dynamic compaction thresholds.
+    ///
+    /// Validation happens before reading or writing the file so malformed UI or
+    /// API input can never replace a known-good configuration.
+    pub fn set_dynamic_compaction(dynamic: DynamicCompactionConfig) -> anyhow::Result<()> {
+        dynamic.validate().map_err(anyhow::Error::msg)?;
+
+        let mut cfg = Self::load();
+        cfg.compaction.dynamic = dynamic.clone();
+        cfg.save()?;
+        crate::logging::info(&format!(
+            "Saved dynamic compaction zones: prepare={:.0}% compact={:.0}% rescue={:.0}%",
+            dynamic.prepare_at * 100.0,
+            dynamic.compact_at * 100.0,
+            dynamic.rescue_at * 100.0,
+        ));
+        Ok(())
+    }
+
     /// Update the persisted pinned-todos preference.
     pub fn set_pin_todos(pin: bool) -> anyhow::Result<()> {
         let mut cfg = Self::load();

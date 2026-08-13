@@ -141,7 +141,10 @@ const REGISTERED_COMMANDS: &[RegisteredCommand] = &[
     RegisteredCommand::public("/goals", "Legacy alias for /initiatives"),
     RegisteredCommand::public("/swarm", "Toggle swarm feature"),
     RegisteredCommand::public("/overnight", "Run a supervised overnight coordinator"),
-    RegisteredCommand::public("/context", "Show the full session context snapshot"),
+    RegisteredCommand::public(
+        "/context",
+        "Show context health and session snapshot; use /context zones to edit Dynamic thresholds",
+    ),
     RegisteredCommand::public(
         "/skills",
         "Show loaded skills and jcode-endorsed recommendations",
@@ -800,12 +803,16 @@ impl App {
                 ("/compact mode reactive".into(), "Use reactive compaction"),
                 ("/compact mode proactive".into(), "Use proactive compaction"),
                 ("/compact mode semantic".into(), "Use semantic compaction"),
+                (
+                    "/compact mode dynamic".into(),
+                    "Use configured context-health zones",
+                ),
             ];
             return self.rank_suggestions(input, suggestions);
         }
 
         if prefix.starts_with("/compact mode ") {
-            let modes = ["reactive", "proactive", "semantic"];
+            let modes = ["reactive", "proactive", "semantic", "dynamic"];
             let mut suggestions: Vec<(String, &'static str)> = vec![(
                 "/compact mode status".into(),
                 "Show the current compaction mode",
@@ -815,6 +822,25 @@ impl App {
                     .iter()
                     .map(|mode| (format!("/compact mode {}", mode), *mode)),
             );
+            return self.rank_suggestions(input, suggestions);
+        }
+
+        if prefix.starts_with("/context ") {
+            let suggestions = vec![
+                ("/context zones".into(), "Show Dynamic context-health zones"),
+                (
+                    "/context zones status".into(),
+                    "Show Dynamic context-health zones",
+                ),
+                (
+                    "/context zones 40% 60% 80%".into(),
+                    "Set prepare, compact, and rescue zones",
+                ),
+                (
+                    "/context zones default".into(),
+                    "Restore default 40% / 60% / 80% zones",
+                ),
+            ];
             return self.rank_suggestions(input, suggestions);
         }
 
@@ -1657,6 +1683,7 @@ impl App {
                 | "/rewind"
                 | "/compact"
                 | "/compact mode"
+                | "/context"
                 | "/alignment"
                 | "/compact-notifications"
                 | "/show-agentgrep-output"

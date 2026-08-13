@@ -21,6 +21,8 @@ pub enum CompactionMode {
     Proactive,
     /// Compact based on semantic topic shifts and relevance scoring
     Semantic,
+    /// Compact at configurable context-health zones.
+    Dynamic,
 }
 
 impl CompactionMode {
@@ -29,6 +31,7 @@ impl CompactionMode {
             Self::Reactive => "reactive",
             Self::Proactive => "proactive",
             Self::Semantic => "semantic",
+            Self::Dynamic => "dynamic",
         }
     }
 
@@ -37,7 +40,92 @@ impl CompactionMode {
             "reactive" => Some(Self::Reactive),
             "proactive" => Some(Self::Proactive),
             "semantic" => Some(Self::Semantic),
+            "dynamic" => Some(Self::Dynamic),
             _ => None,
+        }
+    }
+}
+
+/// Context-health zone selected from the Dynamic compaction thresholds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DynamicContextZone {
+    Healthy,
+    Prepare,
+    Compact,
+    Rescue,
+}
+
+impl DynamicContextZone {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Healthy => "healthy",
+            Self::Prepare => "prepare",
+            Self::Compact => "compact",
+            Self::Rescue => "rescue",
+        }
+    }
+}
+
+/// Thresholds used by [`CompactionMode::Dynamic`].
+///
+/// The defaults express a conservative product policy, not a claim that every
+/// model has the same context-quality boundary. `compact_at` starts Jcode's
+/// existing background summary path. `rescue_at` is exposed for UI and future
+/// safe recovery policies while the established critical threshold remains the
+/// authoritative hard-compaction guard.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DynamicCompactionConfig {
+    /// Display the preparation zone at this fraction of the context window.
+    pub prepare_at: f32,
+    /// Start background compaction at this fraction of the context window.
+    pub compact_at: f32,
+    /// Display the rescue zone at this fraction of the context window.
+    pub rescue_at: f32,
+}
+
+impl Default for DynamicCompactionConfig {
+    fn default() -> Self {
+        Self {
+            prepare_at: 0.40,
+            compact_at: 0.60,
+            rescue_at: 0.80,
+        }
+    }
+}
+
+impl DynamicCompactionConfig {
+    /// Validates the strictly ordered fractions required for an actionable
+    /// context-health progression.
+    pub fn validate(&self) -> Result<(), String> {
+        let thresholds = [self.prepare_at, self.compact_at, self.rescue_at];
+        if thresholds.iter().any(|threshold| !threshold.is_finite()) {
+            return Err("dynamic compaction thresholds must be finite".to_string());
+        }
+        if !(0.0 < self.prepare_at
+            && self.prepare_at < self.compact_at
+            && self.compact_at < self.rescue_at
+            && self.rescue_at < 1.0)
+        {
+            return Err(
+                "dynamic compaction thresholds must satisfy 0 < prepare_at < compact_at < rescue_at < 1"
+                    .to_string(),
+            );
+        }
+        Ok(())
+    }
+
+    /// Returns the context-health zone for a usage ratio. Ratios outside the
+    /// normal range intentionally map to the nearest actionable zone.
+    pub fn zone_for_usage(&self, usage: f32) -> DynamicContextZone {
+        if usage >= self.rescue_at {
+            DynamicContextZone::Rescue
+        } else if usage >= self.compact_at {
+            DynamicContextZone::Compact
+        } else if usage >= self.prepare_at {
+            DynamicContextZone::Prepare
+        } else {
+            DynamicContextZone::Healthy
         }
     }
 }
@@ -351,8 +439,11 @@ impl CrossProviderFailoverMode {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CompactionConfig {
-    /// Compaction mode: reactive (default), proactive, or semantic
+    /// Compaction mode: reactive (default), proactive, semantic, or dynamic
     pub mode: CompactionMode,
+
+    /// [dynamic] Context-health thresholds used when `mode = "dynamic"`.
+    pub dynamic: DynamicCompactionConfig,
 
     /// [proactive] Number of turns to look ahead when projecting token growth
     pub lookahead_turns: usize,
@@ -386,6 +477,7 @@ impl Default for CompactionConfig {
     fn default() -> Self {
         Self {
             mode: CompactionMode::Reactive,
+            dynamic: DynamicCompactionConfig::default(),
             lookahead_turns: 15,
             ewma_alpha: 0.3,
             proactive_floor: 0.40,
@@ -1548,5 +1640,46 @@ mod reasoning_display_defaults_tests {
         display.set_reasoning_display(ReasoningDisplayMode::Off);
         assert!(display.has_explicit_reasoning_display());
         assert!(!display.show_thinking);
+    }
+}
+
+#[cfg(test)]
+mod dynamic_compaction_tests {
+    use super::*;
+
+    #[test]
+    fn default_dynamic_thresholds_create_expected_context_zones() {
+        let config = DynamicCompactionConfig::default();
+
+        assert_eq!(config.validate(), Ok(()));
+        assert_eq!(config.zone_for_usage(0.39), DynamicContextZone::Healthy);
+        assert_eq!(config.zone_for_usage(0.40), DynamicContextZone::Prepare);
+        assert_eq!(config.zone_for_usage(0.60), DynamicContextZone::Compact);
+        assert_eq!(config.zone_for_usage(0.80), DynamicContextZone::Rescue);
+    }
+
+    #[test]
+    fn dynamic_thresholds_reject_invalid_order_and_non_finite_values() {
+        let invalid_order = DynamicCompactionConfig {
+            prepare_at: 0.60,
+            compact_at: 0.40,
+            rescue_at: 0.80,
+        };
+        assert!(invalid_order.validate().is_err());
+
+        let non_finite = DynamicCompactionConfig {
+            prepare_at: f32::NAN,
+            ..DynamicCompactionConfig::default()
+        };
+        assert!(non_finite.validate().is_err());
+    }
+
+    #[test]
+    fn dynamic_mode_round_trips_through_public_parser() {
+        assert_eq!(
+            CompactionMode::parse("dynamic"),
+            Some(CompactionMode::Dynamic)
+        );
+        assert_eq!(CompactionMode::Dynamic.as_str(), "dynamic");
     }
 }
