@@ -33,15 +33,18 @@ Lavish binds to loopback (`127.0.0.1`) by default. To make it available on the
 tailnet, set these environment variables before launching:
 
 ```bash
-export LAVISH_AXI_HOST=100.85.194.64
-export LAVISH_AXI_LINK_HOST=100.85.194.64
-export LAVISH_AXI_ALLOWED_HOSTS="100.85.194.64"
+export LAVISH_AXI_HOST=<your-tailnet-ip>
+export LAVISH_AXI_LINK_HOST=<your-tailnet-ip>
+export LAVISH_AXI_ALLOWED_HOSTS="<your-tailnet-ip>"
 ```
 
 - `LAVISH_AXI_HOST`: binds the server to the tailnet IP
 - `LAVISH_AXI_LINK_HOST`: ensures generated session links use the tailnet IP
 - `LAVISH_AXI_ALLOWED_HOSTS`: allows the Host header check to pass for the
   tailnet IP (defends against DNS rebinding)
+
+Find your tailnet IP with `ip addr show | grep 'inet ' | grep -v '127.0.0.1'`
+or `tailscale ip -4`.
 
 ### Security note
 
