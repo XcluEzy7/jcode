@@ -3153,6 +3153,9 @@ fn emit_ndjson_event(
             messages_compacted,
             summary_chars,
             active_messages,
+            zone_before,
+            zone_after,
+            action_kind,
         } => write_json_line(
             stdout,
             &serde_json::json!({
@@ -3166,6 +3169,9 @@ fn emit_ndjson_event(
                 "messages_compacted": messages_compacted,
                 "summary_chars": summary_chars,
                 "active_messages": active_messages,
+                "zone_before": zone_before,
+                "zone_after": zone_after,
+                "action_kind": action_kind,
             }),
         ),
         ServerEvent::MemoryInjected {

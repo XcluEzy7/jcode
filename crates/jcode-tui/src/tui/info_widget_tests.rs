@@ -1241,6 +1241,85 @@ fn context_usage_line_shows_numeric_label_inside_bar() {
     );
 }
 
+fn filled_span_fg(line: &ratatui::text::Line<'_>) -> Option<ratatui::style::Color> {
+    line.spans
+        .iter()
+        .find(|span| span.content.contains('▰'))
+        .and_then(|span| span.style.fg)
+}
+
+#[test]
+fn usage_pill_uses_fixed_thresholds_without_dynamic_zone() {
+    use ratatui::style::Color;
+
+    // 55% used: fixed thresholds put this in the amber band.
+    let line = super::render_usage_pill_with_zone(110_000, 200_000, 12, None);
+    assert_eq!(filled_span_fg(&line), Some(Color::Rgb(255, 200, 100)));
+
+    // 15% used stays green.
+    let line = super::render_usage_pill_with_zone(30_000, 200_000, 12, None);
+    assert_eq!(filled_span_fg(&line), Some(Color::Rgb(100, 200, 100)));
+}
+
+#[test]
+fn usage_pill_color_matches_dynamic_zone_bands() {
+    use ratatui::style::Color;
+
+    // 55% used with 40/60/80 zones sits in the "prepare" band, so the bar must
+    // agree with the zone label instead of showing green.
+    let cases = [
+        ("healthy", Color::Rgb(100, 200, 100)),
+        ("prepare", Color::Rgb(255, 200, 100)),
+        ("compact", Color::Rgb(255, 140, 80)),
+        ("rescue", Color::Rgb(255, 100, 100)),
+    ];
+    for (zone, expected) in cases {
+        let line = super::render_usage_pill_with_zone(110_000, 200_000, 12, Some(zone));
+        assert_eq!(
+            filled_span_fg(&line),
+            Some(expected),
+            "zone {zone} should recolor the pill at 55% usage"
+        );
+    }
+}
+
+#[test]
+fn context_usage_line_color_matches_dynamic_zone() {
+    use ratatui::style::Color;
+
+    // Token count span and bar must both follow the "compact" zone at 55%
+    // usage instead of the fixed amber band.
+    let line = super::render_context_usage_line_with_zone(
+        "Context",
+        110_000,
+        200_000,
+        40,
+        Some("compact"),
+    );
+    let token_span = line
+        .spans
+        .iter()
+        .find(|span| span.content.contains("110k/200k"))
+        .expect("token count span");
+    assert_eq!(token_span.style.fg, Some(Color::Rgb(255, 140, 80)));
+    assert_eq!(filled_span_fg(&line), Some(Color::Rgb(255, 140, 80)));
+}
+
+#[test]
+fn context_usage_line_ignores_unknown_zone_strings() {
+    use ratatui::style::Color;
+
+    // Unknown zone labels fall back to the fixed thresholds (amber at 55%).
+    let line =
+        super::render_context_usage_line_with_zone("Context", 110_000, 200_000, 40, Some("bogus"));
+    let token_span = line
+        .spans
+        .iter()
+        .find(|span| span.content.contains("110k/200k"))
+        .expect("token count span");
+    assert_eq!(token_span.style.fg, Some(Color::Rgb(255, 200, 100)));
+}
+
 #[test]
 fn render_context_compact_prefers_observed_token_usage_for_label() {
     let data = InfoWidgetData {

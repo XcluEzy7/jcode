@@ -63,9 +63,10 @@ use tips::{render_tips_widget, tips_widget_height};
 pub(crate) use todos_render::swarm_plan_todos;
 use todos_render::{render_todos_compact, render_todos_expanded, render_todos_widget};
 #[cfg(test)]
-use usage_render::render_usage_pill;
+use usage_render::{render_context_usage_line, render_usage_pill, render_usage_pill_with_zone};
 use usage_render::{
-    render_context_usage_line, render_usage_compact, render_usage_widget, usage_widget_line_count,
+    render_context_usage_line_with_zone, render_usage_compact, render_usage_widget,
+    usage_widget_line_count,
 };
 
 /// Types of info widgets that can be displayed
@@ -1836,12 +1837,20 @@ fn render_context_widget(data: &InfoWidgetData, inner: Rect) -> Vec<Line<'static
         .unwrap_or_else(|| info.estimated_tokens());
     let limit_tokens = data.context_limit.unwrap_or(DEFAULT_CONTEXT_LIMIT).max(1);
     let label = context_widget_label(data);
-    vec![render_context_usage_line(
+    vec![render_context_usage_line_with_zone(
         label.as_str(),
         used_tokens,
         limit_tokens,
         inner.width,
+        context_dynamic_zone(data),
     )]
+}
+
+/// Dynamic compaction zone for the context widget, when Dynamic mode is active.
+fn context_dynamic_zone(data: &InfoWidgetData) -> Option<&str> {
+    data.compaction_info
+        .as_ref()
+        .and_then(|info| info.dynamic_zone.as_deref())
 }
 
 /// Render ambient mode status widget
@@ -2215,11 +2224,12 @@ fn render_context_compact(data: &InfoWidgetData, inner: Rect) -> Vec<Line<'stati
     let limit_tokens = data.context_limit.unwrap_or(DEFAULT_CONTEXT_LIMIT).max(1);
     let label = context_widget_label(data);
 
-    vec![render_context_usage_line(
+    vec![render_context_usage_line_with_zone(
         label.as_str(),
         used_tokens,
         limit_tokens,
         inner.width,
+        context_dynamic_zone(data),
     )]
 }
 

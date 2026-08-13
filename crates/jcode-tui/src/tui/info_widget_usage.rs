@@ -340,10 +340,52 @@ mod tests {
     }
 }
 
+/// Fixed usage thresholds used when Dynamic compaction zones are not active.
+fn fixed_usage_color(left_pct: u8) -> Color {
+    if left_pct <= 20 {
+        rgb(255, 100, 100)
+    } else if left_pct <= 50 {
+        rgb(255, 200, 100)
+    } else {
+        rgb(100, 200, 100)
+    }
+}
+
+/// Color for a Dynamic compaction zone label so the bar matches the zone shown
+/// by `context_widget_label` (healthy/prepare/compact/rescue).
+fn dynamic_zone_color(zone: &str) -> Option<Color> {
+    match zone {
+        "healthy" => Some(rgb(100, 200, 100)),
+        "prepare" => Some(rgb(255, 200, 100)),
+        "compact" => Some(rgb(255, 140, 80)),
+        "rescue" => Some(rgb(255, 100, 100)),
+        _ => None,
+    }
+}
+
+/// Pick the usage color: prefer the Dynamic zone band when one is active,
+/// otherwise fall back to the fixed 80%/50% thresholds.
+fn usage_color(left_pct: u8, dynamic_zone: Option<&str>) -> Color {
+    dynamic_zone
+        .and_then(dynamic_zone_color)
+        .unwrap_or_else(|| fixed_usage_color(left_pct))
+}
+
+/// Zone-free entry point kept for existing callers (currently test-only).
+#[cfg(test)]
 pub(super) fn render_usage_pill(
     used_tokens: usize,
     limit_tokens: usize,
     width: u16,
+) -> Line<'static> {
+    render_usage_pill_with_zone(used_tokens, limit_tokens, width, None)
+}
+
+pub(super) fn render_usage_pill_with_zone(
+    used_tokens: usize,
+    limit_tokens: usize,
+    width: u16,
+    dynamic_zone: Option<&str>,
 ) -> Line<'static> {
     let safe_limit = limit_tokens.max(1);
     let bar_width = (width as usize).min(24);
@@ -362,13 +404,7 @@ pub(super) fn render_usage_pill(
         .round()
         .clamp(0.0, 100.0) as u8;
     let left_pct = 100u8.saturating_sub(used_pct);
-    let used_color = if left_pct <= 20 {
-        rgb(255, 100, 100)
-    } else if left_pct <= 50 {
-        rgb(255, 200, 100)
-    } else {
-        rgb(100, 200, 100)
-    };
+    let used_color = usage_color(left_pct, dynamic_zone);
 
     let empty_cells = bar_width.saturating_sub(used_cells);
     let mut spans = Vec::new();
@@ -385,11 +421,23 @@ pub(super) fn render_usage_pill(
     Line::from(spans)
 }
 
+/// Zone-free entry point kept for existing callers (currently test-only).
+#[cfg(test)]
 pub(super) fn render_context_usage_line(
     label: &str,
     used_tokens: usize,
     limit_tokens: usize,
     width: u16,
+) -> Line<'static> {
+    render_context_usage_line_with_zone(label, used_tokens, limit_tokens, width, None)
+}
+
+pub(super) fn render_context_usage_line_with_zone(
+    label: &str,
+    used_tokens: usize,
+    limit_tokens: usize,
+    width: u16,
+    dynamic_zone: Option<&str>,
 ) -> Line<'static> {
     let tokens = format!(
         "{}/{}",
@@ -400,13 +448,7 @@ pub(super) fn render_context_usage_line(
         .round()
         .clamp(0.0, 100.0) as u8;
     let left_pct = 100u8.saturating_sub(used_pct);
-    let token_color = if left_pct <= 20 {
-        rgb(255, 100, 100)
-    } else if left_pct <= 50 {
-        rgb(255, 200, 100)
-    } else {
-        rgb(100, 200, 100)
-    };
+    let token_color = usage_color(left_pct, dynamic_zone);
 
     let label_width = UnicodeWidthStr::width(label);
     let tokens_width = UnicodeWidthStr::width(tokens.as_str());
@@ -422,7 +464,9 @@ pub(super) fn render_context_usage_line(
     ];
 
     if bar_width >= 3 {
-        spans.extend(render_usage_pill(used_tokens, limit_tokens, bar_width).spans);
+        spans.extend(
+            render_usage_pill_with_zone(used_tokens, limit_tokens, bar_width, dynamic_zone).spans,
+        );
     }
     Line::from(spans)
 }
