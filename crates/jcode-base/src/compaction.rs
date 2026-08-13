@@ -1272,6 +1272,11 @@ impl CompactionManager {
                     zone_before,
                     zone_after,
                     action_kind: Some("background".to_string()),
+                    // [Slice 9] Context projection metrics
+                    projected_results: None,
+                    projected_tokens_saved: None,
+                    recall_refs_created: None,
+                    skip_reasons: None,
                 });
                 crate::logging::info(&format!(
                     "[TIMING] compaction_complete: trigger={}, duration={}ms, pre_tokens={}, post_tokens={}, tokens_saved={}, messages_compacted={}, summary_chars={}, active_messages={}",
@@ -1389,6 +1394,38 @@ impl CompactionManager {
     /// Returns the validated Dynamic mode thresholds active for this session.
     pub fn dynamic_config(&self) -> &crate::config::DynamicCompactionConfig {
         &self.compaction_config.dynamic
+    }
+
+    /// Returns the effective dynamic config for a specific model.
+    ///
+    /// If the override manager is initialized and a matching model override
+    /// exists, that override is applied. Otherwise, the default config is used.
+    ///
+    /// This is used when the active provider/model might have per-model
+    /// threshold overrides.
+    pub fn dynamic_config_for_model(&self, model: &str) -> crate::config::DynamicCompactionConfig {
+        use crate::config::DynamicCompactionConfig;
+        use jcode_config_types::ModelOverride;
+        let overrides = self.compaction_config.dynamic.model_overrides.clone();
+        let base = self.compaction_config.dynamic.clone();
+
+        overrides
+            .into_iter()
+            .find(|override_| override_.model == model)
+            .map(|override_| {
+                let mut config = base.clone();
+                if let Some(prepare) = override_.prepare_at {
+                    config.prepare_at = prepare;
+                }
+                if let Some(compact) = override_.compact_at {
+                    config.compact_at = compact;
+                }
+                if let Some(rescue) = override_.rescue_at {
+                    config.rescue_at = rescue;
+                }
+                config
+            })
+            .unwrap_or_else(|| base)
     }
 
     /// Updates Dynamic mode thresholds for this session without rewriting the
@@ -1645,6 +1682,11 @@ impl CompactionManager {
             zone_before,
             zone_after,
             action_kind: Some("hard_compact".to_string()),
+            // [Slice 9] Context projection metrics
+            projected_results: None,
+            projected_tokens_saved: None,
+            recall_refs_created: None,
+            skip_reasons: None,
         });
         self.log_compaction_outcome(CompactionOutcomeLog {
             trigger: "hard_compact",

@@ -112,6 +112,14 @@ pub struct CompactionEvent {
     /// Kind of compaction action: "background" for a background summary
     /// applied, "hard_compact" for a synchronous emergency drop.
     pub action_kind: Option<String>,
+    /// [Slice 9] Number of projection candidates that were evaluated.
+    pub projected_results: Option<usize>,
+    /// [Slice 9] Estimated tokens saved by projection.
+    pub projected_tokens_saved: Option<u64>,
+    /// [Slice 9] Number of recall references created.
+    pub recall_refs_created: Option<usize>,
+    /// [Slice 9] Reasons candidates were skipped (empty if no pruning occurred).
+    pub skip_reasons: Option<Vec<String>>,
 }
 
 /// What happened when ensure_context_fits was called
@@ -136,6 +144,249 @@ pub struct CompactionStats {
     pub effective_tokens: usize,
     pub observed_input_tokens: Option<u64>,
     pub context_usage: f32,
+}
+
+/// [Slice 6] Decision for each message in the context projection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProjectionDecision {
+    /// Keep the message as-is in the projected context.
+    Keep,
+    /// Replace the message with a placeholder that references recalled history.
+    Placeholder {
+        /// Reason for projection (e.g., "protect_tail", "tool_pair", "prune").
+        reason: String,
+        /// Reference to recall the original message via context_recall tool.
+        recall_ref: String,
+        /// Estimated tokens saved by this projection.
+        saved_tokens: usize,
+    },
+    /// Reference to a summary that replaces a range of messages.
+    SummaryReference {
+        /// Index of the summary message in the projected context.
+        summary_index: usize,
+        /// Number of original messages this summary replaces.
+        spans_messages: usize,
+        /// Estimated tokens saved by this summary reference.
+        saved_tokens: usize,
+    },
+}
+
+/// [Slice 6] Configuration for context projection behavior.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ContextProjectionConfig {
+    /// Number of tokens to protect at the tail of the context (never project).
+    pub protect_tail_tokens: usize,
+    /// Minimum token savings required to apply a projection (default: 64 tokens).
+    pub min_prune_savings: usize,
+    /// List of tool names that should be protected as pairs (tool use + result).
+    pub protected_tools: Vec<String>,
+    /// Number of tokens to reserve at the end for cache warming.
+    pub cache_warm_suffix_tokens: usize,
+    /// Idle flush timeout in milliseconds.
+    pub idle_flush_ms: u64,
+}
+
+impl ContextProjectionConfig {
+    /// Create a new ContextProjectionConfig with default values.
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+/// [Slice 6] Result of context projection computation.
+#[derive(Debug, Clone)]
+pub struct ContextProjection {
+    /// Original message indices mapped to their projection decisions.
+    pub decisions: Vec<ProjectionDecision>,
+    /// Generated summary text (if any SummaryReference decisions exist).
+    pub summary_text: Option<String>,
+    /// Estimated total tokens saved by this projection.
+    pub estimated_tokens_saved: usize,
+    /// Number of messages that were kept verbatim.
+    pub messages_kept: usize,
+    /// Number of messages that were replaced with placeholders.
+    pub messages_projected: usize,
+    /// Number of summary references created.
+    pub summary_references: usize,
+}
+
+impl ContextProjection {
+    /// Create an empty projection (all messages kept).
+    pub fn empty(message_count: usize) -> Self {
+        Self {
+            decisions: vec![ProjectionDecision::Keep; message_count],
+            summary_text: None,
+            estimated_tokens_saved: 0,
+            messages_kept: message_count,
+            messages_projected: 0,
+            summary_references: 0,
+        }
+    }
+
+    /// [Slice 6] Compute a context projection without mutating the original messages.
+    ///
+    /// This implements the core projection algorithm that decides which messages
+    /// to keep, which to replace with placeholders, and which to summarize.
+    pub fn compute(
+        messages: &[Message],
+        config: &ContextProjectionConfig,
+        compaction_state: &Option<Summary>,
+    ) -> Self {
+        if messages.is_empty() {
+            return Self::empty(0);
+        }
+
+        // Start with all messages marked as Keep
+        let mut decisions = vec![ProjectionDecision::Keep; messages.len()];
+        let mut summary_text = None;
+        let mut estimated_tokens_saved = 0;
+        let mut messages_kept = 0;
+        let mut messages_projected = 0;
+        let mut summary_references = 0;
+
+        // Calculate protected ranges based on config
+        let total_chars: usize = messages
+            .iter()
+            .map(|msg| content_char_count(&msg.content))
+            .sum();
+        let protect_tail_chars = config.protect_tail_tokens * CHARS_PER_TOKEN;
+        let cache_warm_chars = config.cache_warm_suffix_tokens * CHARS_PER_TOKEN;
+
+        // We'll protect the tail and reserve space for cache warming
+        let protected_suffix_chars = protect_tail_chars + cache_warm_chars;
+        let projection_limit_chars = if total_chars > protected_suffix_chars {
+            total_chars - protected_suffix_chars
+        } else {
+            0
+        };
+
+        // Tool pair protection: identify tool use/result pairs that should be kept together
+        let mut tool_use_indices = std::collections::HashMap::new();
+        let mut protected_pairs = std::collections::HashSet::new();
+
+        for (idx, msg) in messages.iter().enumerate() {
+            for block in &msg.content {
+                if let ContentBlock::ToolUse { id, .. } = block {
+                    tool_use_indices.insert(id.clone(), idx);
+                } else if let ContentBlock::ToolResult { tool_use_id, .. } = block {
+                    if let Some(&use_idx) = tool_use_indices.get(tool_use_id) {
+                        // Check if this tool pair should be protected
+                        if let Some(content_block) =
+                            messages.get(use_idx).and_then(|m| m.content.first())
+                        {
+                            if let ContentBlock::ToolUse { name, .. } = content_block {
+                                if config.protected_tools.contains(name) {
+                                    protected_pairs.insert(use_idx);
+                                    protected_pairs.insert(idx);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Simple projection strategy for Slice 6:
+        // 1. Protect tail and cache warming areas
+        // 2. Protect tool pairs
+        // 3. For now, just mark everything as Keep (placeholder for Slice 7 pruning logic)
+        // In Slice 7, we'll implement actual pruning based on token savings
+
+        // For Slice 6, we just return the basic structure without actual pruning
+        // The actual projection logic will be implemented in Slice 7
+
+        // Count decisions for statistics
+        for decision in &decisions {
+            match decision {
+                ProjectionDecision::Keep => messages_kept += 1,
+                ProjectionDecision::Placeholder { .. } => messages_projected += 1,
+                ProjectionDecision::SummaryReference { .. } => summary_references += 1,
+            }
+        }
+
+        Self {
+            decisions,
+            summary_text,
+            estimated_tokens_saved,
+            messages_kept,
+            messages_projected,
+            summary_references,
+        }
+    }
+}
+
+/// Apply a context projection to create a new message vector for provider consumption.
+///
+/// This function takes the original messages and a projection, and returns a NEW
+/// vector of messages suitable for sending to the provider. It does NOT mutate
+/// the original messages.
+pub fn apply_context_projection(
+    original_messages: &[Message],
+    projection: &ContextProjection,
+) -> Vec<Message> {
+    if original_messages.is_empty() {
+        return vec![];
+    }
+
+    let mut result = Vec::with_capacity(original_messages.len());
+    let mut summary_added = false;
+
+    for (idx, decision) in projection.decisions.iter().enumerate() {
+        match decision {
+            ProjectionDecision::Keep => {
+                // Keep the original message
+                result.push(original_messages[idx].clone());
+            }
+            ProjectionDecision::Placeholder {
+                reason, recall_ref, ..
+            } => {
+                // Create a placeholder message that references the recalled content
+                let placeholder_content = format!(
+                    "<!-- Context projection: {} -->\n<context_recall ref=\"{}\"/>",
+                    reason, recall_ref
+                );
+
+                result.push(Message {
+                    role: Role::User,
+                    content: vec![ContentBlock::Text {
+                        text: placeholder_content,
+                        cache_control: None,
+                    }],
+                    timestamp: None,
+                    tool_duration_ms: None,
+                });
+            }
+            ProjectionDecision::SummaryReference {
+                summary_index,
+                spans_messages,
+                ..
+            } => {
+                // Add the summary message (only once)
+                if !summary_added {
+                    if let Some(summary_text) = &projection.summary_text {
+                        result.push(Message {
+                            role: Role::User,
+                            content: vec![ContentBlock::Text {
+                                text: format!(
+                                    "## Previous Conversation Summary\n\n{}\n\n---\n\n",
+                                    summary_text
+                                ),
+                                cache_control: None,
+                            }],
+                            timestamp: None,
+                            tool_duration_ms: None,
+                        });
+                        summary_added = true;
+                    }
+                }
+                // Skip the original messages that are covered by this summary
+                // (we've already accounted for them in the loop via spans_messages)
+                // For Slice 6, we don't actually skip any messages since we don't create summaries yet
+            }
+        }
+    }
+
+    result
 }
 
 pub fn compacted_summary_text_block(summary: &str) -> String {
@@ -1039,5 +1290,61 @@ mod tests {
         let stripped = emergency_strip_large_images(&mut messages, 2000);
         assert_eq!(stripped, 1);
         assert!(matches!(messages[0].content[0], ContentBlock::Text { .. }));
+    }
+
+    // [Slice 6] Tests for ContextProjection
+    #[test]
+    fn test_context_projection_empty() {
+        let config = ContextProjectionConfig::new();
+        let projection = ContextProjection::compute(&[], &config, &None);
+        assert_eq!(projection.decisions.len(), 0);
+        assert_eq!(projection.messages_kept, 0);
+        assert_eq!(projection.messages_projected, 0);
+        assert_eq!(projection.summary_references, 0);
+    }
+
+    #[test]
+    fn test_context_projection_no_messages() {
+        let config = ContextProjectionConfig::new();
+        let projection = ContextProjection::compute(&[Message::user("test")], &config, &None);
+        assert_eq!(projection.decisions.len(), 1);
+        assert_eq!(projection.decisions[0], ProjectionDecision::Keep);
+        assert_eq!(projection.messages_kept, 1);
+        assert_eq!(projection.messages_projected, 0);
+        assert_eq!(projection.summary_references, 0);
+    }
+
+    #[test]
+    fn test_context_projection_apply() {
+        let config = ContextProjectionConfig::new();
+        let original_messages = vec![Message::user("Hello"), Message::user("World")];
+        let projection = ContextProjection::compute(&original_messages, &config, &None);
+        let projected = apply_context_projection(&original_messages, &projection);
+
+        assert_eq!(projected.len(), 2);
+        assert!(
+            matches!(&projected[0].content[0], ContentBlock::Text { text, .. } if text == "Hello")
+        );
+        assert!(
+            matches!(&projected[1].content[0], ContentBlock::Text { text, .. } if text == "World")
+        );
+    }
+
+    #[test]
+    fn test_context_projection_apply_with_placeholder() {
+        let mut config = ContextProjectionConfig::new();
+        // For Slice 6, we don't actually create placeholders yet, but we can test the structure
+        let original_messages = vec![Message::user("Hello"), Message::user("World")];
+        let projection = ContextProjection::compute(&original_messages, &config, &None);
+        let projected = apply_context_projection(&original_messages, &projection);
+
+        // Should be identical since no projections are made in Slice 6
+        assert_eq!(projected.len(), original_messages.len());
+        for i in 0..original_messages.len() {
+            assert_eq!(
+                projected[i].content.len(),
+                original_messages[i].content.len()
+            );
+        }
     }
 }

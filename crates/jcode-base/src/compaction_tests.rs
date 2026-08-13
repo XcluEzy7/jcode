@@ -151,6 +151,7 @@ fn dynamic_mode_uses_configured_compact_threshold_and_reports_zones() {
     manager.set_mode(crate::config::CompactionMode::Dynamic);
     manager
         .set_dynamic_config(crate::config::DynamicCompactionConfig {
+            model_overrides: vec![],
             prepare_at: 0.40,
             compact_at: 0.60,
             rescue_at: 0.80,
@@ -219,6 +220,7 @@ async fn dynamic_mode_starts_existing_background_compaction_at_sixty_percent() {
 fn dynamic_mode_rejects_invalid_session_threshold_updates() {
     let mut manager = CompactionManager::new();
     let invalid = crate::config::DynamicCompactionConfig {
+        model_overrides: vec![],
         prepare_at: 0.70,
         compact_at: 0.60,
         rescue_at: 0.80,

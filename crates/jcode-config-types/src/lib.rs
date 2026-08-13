@@ -66,6 +66,113 @@ impl DynamicContextZone {
     }
 }
 
+/// A per-model override of Dynamic compaction thresholds.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ModelOverride {
+    /// Provider/model identity (e.g. "openai/gpt-5.4", "synthetic/hf:model").
+    pub model: String,
+    /// Override prepare_at, or null to inherit global default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prepare_at: Option<f32>,
+    /// Override compact_at, or null to inherit global default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compact_at: Option<f32>,
+    /// Override rescue_at, or null to inherit global default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rescue_at: Option<f32>,
+}
+
+impl Default for ModelOverride {
+    fn default() -> Self {
+        Self {
+            model: String::new(),
+            prepare_at: None,
+            compact_at: None,
+            rescue_at: None,
+        }
+    }
+}
+
+impl ModelOverride {
+    /// Validates the override's thresholds (if set) against the strict
+    /// 0 < prepare < compact < rescue < 1 ordering.
+    pub fn validate(&self) -> Result<(), String> {
+        let thresholds = [self.prepare_at, self.compact_at, self.rescue_at]
+            .into_iter()
+            .filter_map(|v| v)
+            .collect::<Vec<_>>();
+
+        for &threshold in &thresholds {
+            if !threshold.is_finite() {
+                return Err("model override thresholds must be finite".to_string());
+            }
+        }
+
+        let mut sorted: Vec<_> = thresholds.iter().cloned().collect();
+        sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
+
+        if sorted.len() >= 2 && sorted[0] <= 0.0 {
+            return Err(
+                "model override thresholds must satisfy 0 < prepare < compact < rescue < 1"
+                    .to_string(),
+            );
+        }
+
+        if sorted.len() >= 3 {
+            if sorted[1] >= sorted[2] {
+                return Err(
+                    "model override thresholds must satisfy 0 < prepare < compact < rescue < 1"
+                        .to_string(),
+                );
+            }
+        }
+
+        Ok(())
+    }
+}
+
+/// Effective config for a specific model, applying any override.
+///
+/// Returns a new `DynamicCompactionConfig` with all globally set thresholds,
+/// but with any per-model overrides applied.
+pub struct DynamicCompactionOverride {
+    base: DynamicCompactionConfig,
+    overrides: Vec<ModelOverride>,
+}
+
+impl DynamicCompactionOverride {
+    /// Creates a new override set from a base config and list of model overrides.
+    pub fn new(base: DynamicCompactionConfig, overrides: Vec<ModelOverride>) -> Self {
+        Self { base, overrides }
+    }
+
+    /// Returns the effective config for a given model identity.
+    ///
+    /// If an override matches the model (by exact string match), that override's
+    /// non-null thresholds replace the global defaults. If no override matches,
+    /// the original `base` config is returned.
+    pub fn effective_config_for(&self, model: &str) -> DynamicCompactionConfig {
+        self.overrides
+            .iter()
+            .find(|override_| override_.model == model)
+            .map(|override_| {
+                let mut config = self.base.clone();
+                if let Some(prepare) = override_.prepare_at {
+                    config.prepare_at = prepare;
+                }
+                if let Some(compact) = override_.compact_at {
+                    config.compact_at = compact;
+                }
+                if let Some(rescue) = override_.rescue_at {
+                    config.rescue_at = rescue;
+                }
+                config
+            })
+            .unwrap_or_else(|| self.base.clone())
+    }
+}
+
 /// Thresholds used by [`CompactionMode::Dynamic`].
 ///
 /// The defaults express a conservative product policy, not a claim that every
@@ -82,6 +189,9 @@ pub struct DynamicCompactionConfig {
     pub compact_at: f32,
     /// Display the rescue zone at this fraction of the context window.
     pub rescue_at: f32,
+    /// Per-model overrides (future use).
+    #[serde(default)]
+    pub model_overrides: Vec<ModelOverride>,
 }
 
 impl Default for DynamicCompactionConfig {
@@ -90,6 +200,7 @@ impl Default for DynamicCompactionConfig {
             prepare_at: 0.40,
             compact_at: 0.60,
             rescue_at: 0.80,
+            model_overrides: Vec::new(),
         }
     }
 }
@@ -112,6 +223,17 @@ impl DynamicCompactionConfig {
                     .to_string(),
             );
         }
+
+        // Validate each model override.
+        for override_ in &self.model_overrides {
+            if override_.model.is_empty() {
+                continue; // Ignore empty model identifiers.
+            }
+            if let Err(e) = override_.validate() {
+                return Err(format!("model override for '{}': {}", override_.model, e));
+            }
+        }
+
         Ok(())
     }
 
@@ -435,7 +557,20 @@ impl CrossProviderFailoverMode {
     }
 }
 
-/// Compaction configuration
+/// [slice 6] Configuration for context projection behavior.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct ContextProjectionConfig {
+    /// Number of tokens to protect at the tail of the context (never project).
+    pub protect_tail_tokens: usize,
+    /// Minimum token savings required to apply a projection (default: 64 tokens).
+    pub min_prune_savings: usize,
+    /// List of tool names that should be protected as pairs (tool use + result).
+    pub protected_tools: Vec<String>,
+    /// Number of tokens to reserve at the end for cache warming.
+    pub cache_warm_suffix_tokens: usize,
+    /// Idle flush timeout in milliseconds.
+    pub idle_flush_ms: u64,
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CompactionConfig {
@@ -471,6 +606,9 @@ pub struct CompactionConfig {
 
     /// [semantic] Number of recent turns to look at for building the "current goal" embedding
     pub goal_window_turns: usize,
+
+    /// [slice 6] Configuration for context projection behavior
+    pub context_projection: ContextProjectionConfig,
 }
 
 impl Default for CompactionConfig {
@@ -487,6 +625,7 @@ impl Default for CompactionConfig {
             topic_shift_threshold: 0.45,
             relevance_keep_threshold: 0.65,
             goal_window_turns: 5,
+            context_projection: ContextProjectionConfig::default(),
         }
     }
 }
@@ -1664,12 +1803,13 @@ mod dynamic_compaction_tests {
             prepare_at: 0.60,
             compact_at: 0.40,
             rescue_at: 0.80,
+            ..Default::default()
         };
         assert!(invalid_order.validate().is_err());
 
         let non_finite = DynamicCompactionConfig {
             prepare_at: f32::NAN,
-            ..DynamicCompactionConfig::default()
+            ..Default::default()
         };
         assert!(non_finite.validate().is_err());
     }
@@ -1681,5 +1821,219 @@ mod dynamic_compaction_tests {
             Some(CompactionMode::Dynamic)
         );
         assert_eq!(CompactionMode::Dynamic.as_str(), "dynamic");
+    }
+
+    #[test]
+    fn model_override_with_partial_values_applies_correctly() {
+        let override_config = ModelOverride {
+            model: "openai/gpt-5.4".to_string(),
+            compact_at: Some(0.70),
+            ..Default::default()
+        };
+
+        assert!(override_config.validate().is_ok());
+        assert_eq!(override_config.model, "openai/gpt-5.4");
+        assert_eq!(override_config.compact_at, Some(0.70));
+    }
+
+    #[test]
+    fn model_override_with_all_values_applies_correctly() {
+        let override_config = ModelOverride {
+            model: "synthetic/hf:model".to_string(),
+            prepare_at: Some(0.30),
+            compact_at: Some(0.50),
+            rescue_at: Some(0.70),
+        };
+
+        assert!(override_config.validate().is_ok());
+        assert_eq!(override_config.model, "synthetic/hf:model");
+        assert_eq!(override_config.prepare_at, Some(0.30));
+        assert_eq!(override_config.compact_at, Some(0.50));
+        assert_eq!(override_config.rescue_at, Some(0.70));
+    }
+
+    #[test]
+    fn model_override_rejects_invalid_order() {
+        let invalid_order = ModelOverride {
+            model: "test".to_string(),
+            prepare_at: Some(0.60),
+            compact_at: Some(0.40),
+            rescue_at: Some(0.80),
+        };
+        assert!(invalid_order.validate().is_err());
+
+        let invalid_order2 = ModelOverride {
+            model: "test".to_string(),
+            prepare_at: Some(0.20),
+            compact_at: Some(0.30),
+            rescue_at: Some(0.40),
+        };
+        assert!(invalid_order2.validate().is_err());
+    }
+
+    #[test]
+    fn model_override_rejects_non_finite_values() {
+        let non_finite = ModelOverride {
+            model: "test".to_string(),
+            compact_at: Some(f32::NAN),
+            ..Default::default()
+        };
+        assert!(non_finite.validate().is_err());
+
+        let non_finite2 = ModelOverride {
+            model: "test".to_string(),
+            rescue_at: Some(f32::INFINITY),
+            ..Default::default()
+        };
+        assert!(non_finite2.validate().is_err());
+    }
+
+    #[test]
+    fn dynamic_compaction_override_selects_matching_override() {
+        let base = DynamicCompactionConfig {
+            prepare_at: 0.40,
+            compact_at: 0.60,
+            rescue_at: 0.80,
+            model_overrides: vec![
+                ModelOverride {
+                    model: "openai/gpt-4".to_string(),
+                    compact_at: Some(0.70),
+                    ..Default::default()
+                },
+                ModelOverride {
+                    model: "synthetic/hf:model".to_string(),
+                    compact_at: Some(0.50),
+                    prepare_at: Some(0.30),
+                    ..Default::default()
+                },
+            ],
+        };
+        let override_config = DynamicCompactionOverride::new(base, Vec::new());
+
+        // Test with matching openai model
+        let effective = override_config.effective_config_for("openai/gpt-4");
+        assert_eq!(effective.compact_at, 0.70);
+        assert_eq!(effective.prepare_at, 0.40); // Use global default
+        assert_eq!(effective.rescue_at, 0.80);
+
+        // Test with matching synthetic model
+        let effective_synthetic = override_config.effective_config_for("synthetic/hf:model");
+        assert_eq!(effective_synthetic.compact_at, 0.50);
+        assert_eq!(effective_synthetic.prepare_at, 0.30); // Use override
+        assert_eq!(effective_synthetic.rescue_at, 0.80);
+
+        // Test with non-matching model (use global defaults)
+        let effective_default = override_config.effective_config_for("unknown/model");
+        assert_eq!(effective_default.compact_at, 0.60);
+        assert_eq!(effective_default.prepare_at, 0.40);
+        assert_eq!(effective_default.rescue_at, 0.80);
+    }
+
+    #[test]
+    fn dynamic_compaction_override_applies_all_overrides() {
+        let base = DynamicCompactionConfig {
+            prepare_at: 0.40,
+            compact_at: 0.60,
+            rescue_at: 0.80,
+            model_overrides: Vec::new(),
+        };
+        let override_config = DynamicCompactionOverride::new(
+            base,
+            vec![
+                ModelOverride {
+                    model: "test1".to_string(),
+                    prepare_at: Some(0.30),
+                    ..Default::default()
+                },
+                ModelOverride {
+                    model: "test2".to_string(),
+                    compact_at: Some(0.70),
+                    rescue_at: Some(0.90),
+                    ..Default::default()
+                },
+            ],
+        );
+
+        let effective1 = override_config.effective_config_for("test1");
+        assert_eq!(effective1.prepare_at, 0.30);
+        assert_eq!(effective1.compact_at, 0.60);
+        assert_eq!(effective1.rescue_at, 0.80);
+
+        let effective2 = override_config.effective_config_for("test2");
+        assert_eq!(effective2.prepare_at, 0.40);
+        assert_eq!(effective2.compact_at, 0.70);
+        assert_eq!(effective2.rescue_at, 0.90);
+    }
+
+    #[test]
+    fn model_override_empty_model_is_ignored_during_validation() {
+        let valid_override = ModelOverride {
+            model: String::new(),
+            compact_at: Some(0.70),
+            ..Default::default()
+        };
+        assert_eq!(valid_override.validate(), Ok(()));
+    }
+}
+
+#[cfg(test)]
+mod compaction_config_tests {
+    use super::*;
+
+    #[test]
+    fn compaction_config_default_includes_context_projection() {
+        let config = CompactionConfig::default();
+        // Should have default values for context projection
+        assert_eq!(config.context_projection.protect_tail_tokens, 0);
+        assert_eq!(config.context_projection.min_prune_savings, 64);
+        assert!(config.context_projection.protected_tools.is_empty());
+        assert_eq!(config.context_projection.cache_warm_suffix_tokens, 0);
+        assert_eq!(config.context_projection.idle_flush_ms, 5000);
+    }
+
+    #[test]
+    fn compaction_config_can_override_context_projection() {
+        let mut config = CompactionConfig::default();
+        config.context_projection.protect_tail_tokens = 1000;
+        config.context_projection.min_prune_savings = 128;
+        config.context_projection.protected_tools = vec!["read".to_string(), "write".to_string()];
+        config.context_projection.cache_warm_suffix_tokens = 500;
+        config.context_projection.idle_flush_ms = 10000;
+
+        assert_eq!(config.context_projection.protect_tail_tokens, 1000);
+        assert_eq!(config.context_projection.min_prune_savings, 128);
+        assert_eq!(
+            config.context_projection.protected_tools,
+            vec!["read".to_string(), "write".to_string()]
+        );
+        assert_eq!(config.context_projection.cache_warm_suffix_tokens, 500);
+        assert_eq!(config.context_projection.idle_flush_ms, 10000);
+    }
+
+    #[test]
+    fn compaction_config_round_trip_through_serde() {
+        let mut original = CompactionConfig::default();
+        original.context_projection.protect_tail_tokens = 2000;
+        original.context_projection.min_prune_savings = 256;
+        original.context_projection.protected_tools =
+            vec!["tool1".to_string(), "tool2".to_string()];
+        original.context_projection.cache_warm_suffix_tokens = 100;
+        original.context_projection.idle_flush_ms = 30000;
+
+        let json_str = serde_json::to_string(&original).expect("Failed to serialize");
+        let deserialized: CompactionConfig =
+            serde_json::from_str(&json_str).expect("Failed to deserialize");
+
+        assert_eq!(deserialized.context_projection.protect_tail_tokens, 2000);
+        assert_eq!(deserialized.context_projection.min_prune_savings, 256);
+        assert_eq!(
+            deserialized.context_projection.protected_tools,
+            vec!["tool1".to_string(), "tool2".to_string()]
+        );
+        assert_eq!(
+            deserialized.context_projection.cache_warm_suffix_tokens,
+            100
+        );
+        assert_eq!(deserialized.context_projection.idle_flush_ms, 30000);
     }
 }

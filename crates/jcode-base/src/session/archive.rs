@@ -14,7 +14,7 @@
 //! - Ignored by git (writes `.gitignore`)
 //! - Quota-protected: refuses new archives when >= 100MB
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -131,9 +131,7 @@ impl OutputArchive {
         if let Err(err) = Self::write_archive_content(&archive_path, content) {
             logging::warn(&format!(
                 "Failed to write archive content for session {} tool_use_id {}: {}, skipping archival",
-                sys_session_id,
-                tool_use_id,
-                err
+                sys_session_id, tool_use_id, err
             ));
             return Ok(ArchiveRef {
                 hash,
@@ -279,9 +277,7 @@ impl OutputArchive {
 
         logging::info(&format!(
             "Updated archive manifest for session {}: {} entries, {} bytes",
-            sys_session_id,
-            manifest.entry_count,
-            manifest.total_bytes
+            sys_session_id, manifest.entry_count, manifest.total_bytes
         ));
 
         Ok(())
