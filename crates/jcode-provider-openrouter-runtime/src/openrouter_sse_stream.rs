@@ -19,6 +19,57 @@ fn local_endpoint_troubleshooting_hint(api_base: &str, model: &str) -> &'static 
     "Hint: check network connectivity, DNS/TLS, that the base URL includes the API version (usually /v1), and that the model exists on the provider."
 }
 
+fn synthetic_http_error_hint(
+    api_base: &str,
+    auth_label: &str,
+    model: &str,
+    status: reqwest::StatusCode,
+    body: &str,
+) -> Option<&'static str> {
+    let api_base = api_base.to_ascii_lowercase();
+    let auth_label = auth_label.to_ascii_lowercase();
+    if !api_base.contains("api.synthetic.new") && auth_label != "synthetic_api_key" {
+        return None;
+    }
+
+    let body = body.to_ascii_lowercase();
+    let model = model.to_ascii_lowercase();
+    let text_model_with_image = (model.contains(":text") || model.contains("embed"))
+        && (body.contains("image") || body.contains("vision") || body.contains("media"));
+    if text_model_with_image {
+        return Some(
+            "Synthetic hint: the selected model is text/embedding-only. Switch to syn:large:vision or syn:small:vision for image input, or remove images from the turn.",
+        );
+    }
+
+    match status.as_u16() {
+        401 | 403 => Some(
+            "Synthetic hint: verify SYNTHETIC_API_KEY, or run `jcode login synthetic` to refresh the saved key.",
+        ),
+        402 | 429 => Some(
+            "Synthetic hint: check your Synthetic subscription, usage-based credits, quota, or rate limit before retrying.",
+        ),
+        400 | 404 | 422 => Some(
+            "Synthetic hint: verify the model is available with `jcode model list -p synthetic`; use vision models for images and text models for text-only turns.",
+        ),
+        _ => None,
+    }
+}
+
+fn provider_http_error_hint(
+    api_base: &str,
+    auth_label: &str,
+    model: &str,
+    status: reqwest::StatusCode,
+    body: &str,
+) -> String {
+    let base_hint = local_endpoint_troubleshooting_hint(api_base, model);
+    match synthetic_http_error_hint(api_base, auth_label, model, status, body) {
+        Some(provider_hint) => format!("{provider_hint}\n{base_hint}"),
+        None => base_hint.to_string(),
+    }
+}
+
 // ============================================================================
 // SSE Stream Parser
 // ============================================================================
@@ -215,7 +266,7 @@ async fn stream_response(
         let status = response.status();
         let retry_after = jcode_provider_core::retry_after::retry_after(response.headers());
         let body = jcode_base::util::http_error_body(response, "HTTP error").await;
-        let hint = local_endpoint_troubleshooting_hint(&api_base, &model);
+        let hint = provider_http_error_hint(&api_base, auth.label(), &model, status, &body);
         return Err(jcode_provider_core::retry_after::error_with_retry_after(
             format!(
                 "OpenAI-compatible chat request failed\n  endpoint: {}\n  model: {}\n  auth: {}\n  status: {}\n  response: {}\n{}",
@@ -338,6 +389,48 @@ mod tests {
         assert!(hint.contains("LM Studio"));
         assert!(hint.contains("Local Server"));
         assert!(hint.contains("/v1/models"));
+    }
+
+    #[test]
+    fn synthetic_http_hints_name_auth_quota_model_and_vision_actions() {
+        let auth_hint = provider_http_error_hint(
+            "https://api.synthetic.new/openai/v1",
+            "SYNTHETIC_API_KEY",
+            "syn:large:text",
+            reqwest::StatusCode::UNAUTHORIZED,
+            "invalid key",
+        );
+        assert!(auth_hint.contains("SYNTHETIC_API_KEY"));
+        assert!(auth_hint.contains("jcode login synthetic"));
+
+        let quota_hint = provider_http_error_hint(
+            "https://api.synthetic.new/openai/v1",
+            "SYNTHETIC_API_KEY",
+            "syn:large:text",
+            reqwest::StatusCode::PAYMENT_REQUIRED,
+            "quota exceeded",
+        );
+        assert!(quota_hint.contains("subscription"));
+        assert!(quota_hint.contains("usage-based credits"));
+
+        let unsupported_hint = provider_http_error_hint(
+            "https://api.synthetic.new/openai/v1",
+            "SYNTHETIC_API_KEY",
+            "syn:unknown",
+            reqwest::StatusCode::NOT_FOUND,
+            "model not found",
+        );
+        assert!(unsupported_hint.contains("jcode model list -p synthetic"));
+
+        let vision_hint = provider_http_error_hint(
+            "https://api.synthetic.new/openai/v1",
+            "SYNTHETIC_API_KEY",
+            "syn:large:text",
+            reqwest::StatusCode::UNPROCESSABLE_ENTITY,
+            "image input is not supported",
+        );
+        assert!(vision_hint.contains("syn:large:vision"));
+        assert!(vision_hint.contains("syn:small:vision"));
     }
 
     #[test]
