@@ -14,7 +14,7 @@
 //! Source key conventions:
 //!   - `claude:oauth:<label>` / `claude:api-key`
 //!   - `openai:oauth:<label>` / `openai:api-key`
-//!   - `openai-compatible:<profile-id>` (DeepSeek, Moonshot, NVIDIA NIM, ...)
+//!   - `openai-compatible:<profile-id>` (Synthetic, DeepSeek, Moonshot, NVIDIA NIM, ...)
 //!   - `openrouter`, `jcode`, `copilot`, `gemini`, `cursor`, `bedrock`,
 //!     `antigravity`, `azure-openai`
 
@@ -447,6 +447,14 @@ mod tests {
         assert_eq!(
             source_key_for_provider_label("DeepSeek", None),
             "openai-compatible:deepseek"
+        );
+        assert_eq!(
+            source_key_for_provider_label("Synthetic", None),
+            "openai-compatible:synthetic"
+        );
+        assert_eq!(
+            display_name_for_source_key("openai-compatible:synthetic"),
+            "Synthetic (API key)"
         );
         assert_eq!(
             source_key_for_provider_label("Moonshot AI", None),

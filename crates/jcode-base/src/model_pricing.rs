@@ -108,6 +108,7 @@ pub fn models_dev_provider_id(jcode_provider: &str) -> Option<&'static str> {
         "anthropic" | "claude" | "claude:api-key" | "anthropic-api" => "anthropic",
         "openai" | "openai:api-key" | "openai-api" => "openai",
         "openrouter" => "openrouter",
+        "synthetic" => "synthetic",
         "opencode" => "opencode",
         "opencode-go" => "opencode-go",
         "deepseek" => "deepseek",
@@ -363,6 +364,10 @@ mod tests {
         assert_eq!(
             models_dev_provider_id("openai-compatible:deepseek"),
             Some("deepseek")
+        );
+        assert_eq!(
+            models_dev_provider_id("openai-compatible:synthetic"),
+            Some("synthetic")
         );
         assert_eq!(
             models_dev_provider_id("openai-compatible:nvidia-nim"),

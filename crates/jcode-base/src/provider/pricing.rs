@@ -427,6 +427,16 @@ mod tests {
                         cache_write_usd_per_mtok: None,
                     },
                 ),
+                (
+                    "synthetic",
+                    "syn:small:text",
+                    crate::model_pricing::ModelCost {
+                        input_usd_per_mtok: 0.20,
+                        output_usd_per_mtok: 0.60,
+                        cache_read_usd_per_mtok: None,
+                        cache_write_usd_per_mtok: None,
+                    },
+                ),
             ]);
 
             // Static table wins for curated Anthropic models.
@@ -443,6 +453,13 @@ mod tests {
             assert_eq!(flash.input_price_per_mtok_micros, Some(140_000));
             assert_eq!(flash.output_price_per_mtok_micros, Some(280_000));
             assert_eq!(flash.cache_read_price_per_mtok_micros, Some(2_800));
+
+            let synthetic =
+                metered_pricing_for_source("openai-compatible:synthetic", "syn:small:text")
+                    .expect("priced Synthetic model");
+            assert_eq!(synthetic.source, RouteCostSource::ModelsDevCatalog);
+            assert_eq!(synthetic.input_price_per_mtok_micros, Some(200_000));
+            assert_eq!(synthetic.output_price_per_mtok_micros, Some(600_000));
 
             // Unknown models return None instead of a fabricated price.
             assert!(
