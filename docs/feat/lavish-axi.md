@@ -1,0 +1,75 @@
+# Lavish-AXI (lavish)
+
+## Overview
+
+Lavish-AXI is an Agent-eXternal Interface (AXI) CLI that creates an interactive
+HTML artifact review loop between agent and human. The agent writes an HTML
+file, lavish-axi opens it in a local browser with annotation/chat/feedback
+controls, the human annotates and queues feedback, and the agent polls to
+receive structured responses.
+
+- **Repository**: https://github.com/kunchenguid/lavish-axi
+- **License**: MIT
+- **Install**: Skill-based CLI via `npx -y lavish-axi <html-file>` (no global
+  install required)
+
+## Integration approach: Skill + CLI
+
+Installed as a global jcode skill at `~/.jcode/skills/lavish/SKILL.md`. The
+skill teaches the agent to invoke `npx -y lavish-axi` on demand. No native
+jcode code changes were needed.
+
+### Why skill + CLI over native
+
+- Lavish is complex and actively maintained (layout detection, Mermaid-to-
+  Excalidraw, live reload, export/share, annotation anchoring, session lifecycle)
+- Designed for agent ergonomics: TOON output, long-polling, contextual disclosure
+- Zero setup: `npx -y lavish-axi` runs on demand
+- Complements jcode's existing `browser`, `side_panel`, and `create-artifact` tools
+
+## Network configuration
+
+Lavish binds to loopback (`127.0.0.1`) by default. To make it available on the
+tailnet, set these environment variables before launching:
+
+```bash
+export LAVISH_AXI_HOST=100.85.194.64
+export LAVISH_AXI_LINK_HOST=100.85.194.64
+export LAVISH_AXI_ALLOWED_HOSTS="100.85.194.64"
+```
+
+- `LAVISH_AXI_HOST`: binds the server to the tailnet IP
+- `LAVISH_AXI_LINK_HOST`: ensures generated session links use the tailnet IP
+- `LAVISH_AXI_ALLOWED_HOSTS`: allows the Host header check to pass for the
+  tailnet IP (defends against DNS rebinding)
+
+### Security note
+
+Binding beyond loopback exposes an unauthenticated server that can read and
+serve arbitrary local files. Only bind to a trusted network like a Tailscale
+tailnet.
+
+## Usage
+
+```bash
+# Agent writes HTML artifact, then opens it for review
+npx -y lavish-axi artifact.html
+
+# Agent polls for human feedback (long-poll, no timeout)
+npx -y lavish-axi poll artifact.html
+
+# Agent ends the session
+npx -y lavish-axi end artifact.html
+
+# Export a portable standalone HTML
+npx -y lavish-axi export artifact.html
+
+# Share to ht-ml.app
+npx -y lavish-axi share artifact.html
+```
+
+## Skill invocation
+
+In jcode, the skill is available as `/lavish`. The agent can also self-trigger
+it when it recognizes a task better shown visually (plans, comparisons, diagrams,
+reports, code diffs).
