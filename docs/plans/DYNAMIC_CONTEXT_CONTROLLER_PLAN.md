@@ -105,8 +105,9 @@ than introducing a second settings subsystem.
 
 ```toml
 [compaction]
-# The initial global default remains "reactive". Select "dynamic" to use the
-# Dynamic Context Controller for this server/session.
+# Dynamic is the global default. It compacts at configurable context-health
+# zones (prepare 40% / compact 60% / rescue 80%). Switch to "reactive" for the
+# legacy single-threshold behavior.
 mode = "dynamic"
 
 [compaction.dynamic]

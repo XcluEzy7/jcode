@@ -939,8 +939,9 @@ impl CompactionManager {
 
     /// Ensure context fits before an API call.
     ///
-    /// Starts background compaction if above 80%. If context is critically full
-    /// (>=95%), also performs an immediate hard-compact (drops old messages) so
+    /// Starts background compaction at the active mode's threshold (60% for
+    /// Dynamic, 80% for Reactive). If context is critically full (>=95%),
+    /// also performs an immediate hard-compact (drops old messages) so
     /// the next API call doesn't fail with "prompt too long".
     pub fn ensure_context_fits(
         &mut self,
