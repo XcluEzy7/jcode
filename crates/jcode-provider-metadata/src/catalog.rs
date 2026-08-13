@@ -1159,8 +1159,8 @@ pub const SYNTHETIC_LOGIN_PROVIDER: LoginProviderDescriptor = LoginProviderDescr
     auth_state_key: LoginProviderAuthStateKey::OpenRouterLike,
     auth_status_method: "API key",
     aliases: &["synthetic-new", "synthetic-api"],
-    menu_detail: "OpenAI-compatible API with subscription and usage-based models",
-    recommended: false,
+    menu_detail: "Synthetic API with text, vision, embedding, subscription, and usage-based models",
+    recommended: true,
     target: LoginProviderTarget::OpenAiCompatible(SYNTHETIC_PROFILE),
     order: LoginProviderSurfaceOrder::new(Some(39), Some(39), Some(39), Some(39), Some(39)),
 };

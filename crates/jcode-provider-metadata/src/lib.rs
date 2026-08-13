@@ -493,6 +493,8 @@ mod tests {
             SYNTHETIC_LOGIN_PROVIDER.auth_kind,
             LoginProviderAuthKind::ApiKey
         );
+        assert!(SYNTHETIC_LOGIN_PROVIDER.recommended);
+        assert!(SYNTHETIC_LOGIN_PROVIDER.menu_detail.contains("vision"));
         assert!(matches!(
             SYNTHETIC_LOGIN_PROVIDER.target,
             LoginProviderTarget::OpenAiCompatible(profile) if profile.id == "synthetic"
