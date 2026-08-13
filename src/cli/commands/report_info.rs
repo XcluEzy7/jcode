@@ -575,6 +575,7 @@ pub(super) fn list_cli_providers() -> Vec<ProviderListEntry> {
         ProviderChoice::TogetherAi,
         ProviderChoice::Deepinfra,
         ProviderChoice::Xai,
+        ProviderChoice::Synthetic,
         ProviderChoice::GrokBuild,
         ProviderChoice::Chutes,
         ProviderChoice::Cerebras,
@@ -650,6 +651,21 @@ mod tests {
             .iter()
             .find(|provider| provider.id == provider_id)
             .unwrap_or_else(|| panic!("missing auth doctor provider `{}`", provider_id))
+    }
+
+    #[test]
+    fn provider_list_includes_recommended_synthetic_entry() {
+        let synthetic = list_cli_providers()
+            .into_iter()
+            .find(|provider| provider.id == "synthetic")
+            .expect("Synthetic provider list entry");
+
+        assert_eq!(synthetic.display_name, "Synthetic");
+        assert_eq!(synthetic.auth_kind.as_deref(), Some("API key"));
+        assert!(synthetic.recommended);
+        let detail = synthetic.detail.as_deref().unwrap_or_default();
+        assert!(detail.contains("vision"), "detail was {detail}");
+        assert!(detail.contains("usage-based"), "detail was {detail}");
     }
 
     #[tokio::test]
