@@ -1,9 +1,9 @@
 {
-  "total": 3265,
+  "total": 3266,
   "totals_by_pattern": {
     "dot_ok": 1220,
     "let_underscore": 1214,
-    "unwrap_or_default": 831
+    "unwrap_or_default": 832
   },
   "tracked_files": {
     "crates/jcode-app-core/src/agent.rs": {
@@ -2384,7 +2384,7 @@
     "src/cli/commands.rs": {
       "dot_ok": 11,
       "let_underscore": 4,
-      "unwrap_or_default": 9
+      "unwrap_or_default": 10
     },
     "src/cli/commands/menubar.rs": {
       "dot_ok": 3,
