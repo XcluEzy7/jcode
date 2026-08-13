@@ -15,15 +15,28 @@ receive structured responses.
 
 ## Integration approach: MCP server adapter
 
-Built a lightweight MCP server at `~/.jcode/mcp-servers/jcode-lavish/index.js`
-that wraps `lavish-axi` and exposes its operations as native jcode tools via the
-MCP stdio protocol. This gives the agent real-time feedback without parsing CLI
-output, and the agent never needs to manage env vars or subprocess lifecycle.
+Built a lightweight MCP server at `mcp-servers/jcode-lavish/index.js` (in this
+repo) that wraps `lavish-axi` and exposes its operations as native jcode tools
+via the MCP stdio protocol. This gives the agent real-time feedback without
+parsing CLI output, and the agent never needs to manage env vars or subprocess
+lifecycle.
 
-Registered in `~/.jcode/mcp.json` as `jcode-lavish` with `shared: true`.
+### Portable files in this repo
 
-A `lavish` wrapper script at `~/.local/bin/lavish` is also available for manual
-CLI use. It handles tailnet binding automatically.
+- `mcp-servers/jcode-lavish/index.js` — MCP server (Node.js, no SDK dependency)
+- `mcp-servers/jcode-lavish/README.md` — setup guide
+- `skills/lavish/SKILL.md` — jcode skill for `/lavish` slash command
+- `scripts/lavish` — CLI wrapper script with tailnet binding
+
+### Local install (per machine)
+
+After cloning, run the setup steps in `mcp-servers/jcode-lavish/README.md`:
+1. Copy `index.js` to `~/.jcode/mcp-servers/jcode-lavish/`
+2. Copy `SKILL.md` to `~/.jcode/skills/lavish/`
+3. Copy `scripts/lavish` to `~/.local/bin/lavish`
+4. Set `LAVISH_TAILNET_IP` env var to your tailnet IP
+5. Register in `~/.jcode/mcp.json`
+6. Run `jcode mcp reload`
 
 ### Why MCP server over skill-only CLI
 

@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# lavish — deterministic wrapper around lavish-axi that always binds to the tailnet.
+#
+# Usage:
+#   lavish <html-file>          Open or resume a review session
+#   lavish poll <html-file>     Long-poll for user feedback
+#   lavish end <html-file>      End the session (agent-initiated)
+#   lavish export <html-file>   Export standalone HTML
+#   lavish share <html-file>    Share to ht-ml.app
+#   lavish stop                 Stop the background server
+#   lavish design               Show agent-facing design guidance
+#   lavish playbook [id]        List or show playbooks
+#
+# All commands automatically set the tailnet env vars. The agent should always
+# use this script instead of calling npx -y lavish-axi directly.
+#
+# Setup: set LAVISH_TAILNET_IP to your tailnet IP, or edit the line below.
+#   export LAVISH_TAILNET_IP=<your-tailnet-ip>
+#   tailscale ip -4   # to find your IP
+
+set -euo pipefail
+
+TAILNET_IP="${LAVISH_TAILNET_IP:-<your-tailnet-ip>}"
+
+export LAVISH_AXI_HOST="$TAILNET_IP"
+export LAVISH_AXI_LINK_HOST="$TAILNET_IP"
+export LAVISH_AXI_ALLOWED_HOSTS="$TAILNET_IP"
+
+# Pass all args through to lavish-axi via npx
+exec npx -y lavish-axi "$@"
