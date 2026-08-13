@@ -52,10 +52,12 @@ session-private archive that captures pre-cap content.
 - Smaller storage, but can't recover content retroactively after first cap
 - Simplest to implement
 
-**Option B: Archive all eligible tool output**
+**Option B: Archive all eligible tool output (selected)**
 - Capture every tool result above a size threshold before capping
 - Full recovery promise, but storage cost on every session
 - Requires quota and retention policy
+- **Cleanup script**: automatic session archive cleanup when sessions are deleted
+- **Automatic .gitignore**: ensure archive directory is never tracked in git
 
 **Option C: No archive, limit projection to intact content**
 - Only project content that is NOT truncated by the 512KB cap
@@ -122,7 +124,7 @@ decisions: `Keep`, `Placeholder { reason, recall_ref, saved_tokens }`, or
 - Non-destructive: canonical history unchanged, only provider payload differs
 - Cache-aware: skip pruning results in warm provider prefix
 
-**Option C: Both (recommended)**
+**Option C: Both (selected)**
 - Deterministic pruning as baseline (Option B)
 - LLM-callable compress tool on top (Option A)
 - Model can do surgical compression for content deterministic rules miss
@@ -336,8 +338,9 @@ flowchart LR
 4. **Slice 9 (telemetry)**: Per-model limits + dogfood measurements. Needed
    before declaring projection stable for all providers.
 
-5. **Slice 4 (archive)**: Only if recall of capped content is needed. Option C
-   (no archive, limit projection to intact content) may be sufficient forever.
+5. **Slice 4 (archive)**: Option B (archive all eligible tool output) with
+   cleanup script and automatic .gitignore update. Needed for full recovery
+   promise with projection.
 
 ---
 
