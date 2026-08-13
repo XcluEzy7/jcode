@@ -54,21 +54,29 @@ tailnet.
 
 ## Usage
 
+The `lavish` wrapper script at `~/.local/bin/lavish` handles tailnet binding
+automatically. Always use it instead of calling `npx -y lavish-axi` directly.
+
 ```bash
 # Agent writes HTML artifact, then opens it for review
-npx -y lavish-axi artifact.html
+lavish artifact.html
 
 # Agent polls for human feedback (long-poll, no timeout)
-npx -y lavish-axi poll artifact.html
+lavish poll artifact.html
 
 # Agent ends the session
-npx -y lavish-axi end artifact.html
+lavish end artifact.html
 
 # Export a portable standalone HTML
-npx -y lavish-axi export artifact.html
+lavish export artifact.html
 
 # Share to ht-ml.app
-npx -y lavish-axi share artifact.html
+lavish share artifact.html
+
+# Read playbooks and design guidance BEFORE writing HTML
+lavish playbook          # list available playbooks
+lavish playbook <id>     # show one playbook
+lavish design            # show design guidance, CDN and Mermaid snippets
 ```
 
 ## Skill invocation
