@@ -21,41 +21,41 @@ benchmark_tool() {
     local tool_name="$1"
     local tool_input="$2"
     local label="${3:-$tool_name}"
-    
+
     local input_size=${#tool_input}
     local total_ms=0
     local min_ms=999999
     local max_ms=0
     local times=()
-    
+
     for i in $(seq 1 "$ITERATIONS"); do
         local start_ns=$(date +%s%N)
-        
+
         # Execute via debug socket
         local output
         output=$(echo "{\"type\":\"debug_command\",\"id\":1,\"command\":\"tool:$tool_name $tool_input\",\"session_id\":\"$SESSION_ID\"}" | \
             socat - UNIX-CONNECT:"$DEBUG_SOCK" 2>/dev/null || echo '{"error":"timeout"}')
-        
+
         local end_ns=$(date +%s%N)
         local elapsed_ms=$(( (end_ns - start_ns) / 1000000 ))
-        
+
         local output_size=${#output}
         echo "$label,$i,$elapsed_ms,$input_size,$output_size" >> "$RESULTS_FILE"
-        
+
         times+=("$elapsed_ms")
         total_ms=$((total_ms + elapsed_ms))
-        
+
         if [ "$elapsed_ms" -lt "$min_ms" ]; then min_ms=$elapsed_ms; fi
         if [ "$elapsed_ms" -gt "$max_ms" ]; then max_ms=$elapsed_ms; fi
     done
-    
+
     local avg_ms=$((total_ms / ITERATIONS))
-    
+
     # Compute p50
     IFS=$'\n' sorted_times=($(sort -n <<<"${times[*]}")); unset IFS
     local p50_idx=$(( ITERATIONS / 2 ))
     local p50_ms=${sorted_times[$p50_idx]}
-    
+
     printf "  %-30s  avg=%4dms  p50=%4dms  min=%4dms  max=%4dms\n" \
         "$label" "$avg_ms" "$p50_ms" "$min_ms" "$max_ms"
 }

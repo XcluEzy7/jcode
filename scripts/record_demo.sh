@@ -95,7 +95,7 @@ ELAPSED=0
 while [ $ELAPSED -lt $MAX_WAIT ]; do
     sleep 5
     ELAPSED=$((ELAPSED + 5))
-    
+
     # Check if the kitty window title indicates idle (no streaming)
     CURRENT_TITLE=$(kitten @ --to unix:$SOCK ls 2>/dev/null | python3 -c "
 import json, sys
@@ -107,7 +107,7 @@ for os_win in data:
                 print(win.get('title', ''))
                 sys.exit(0)
 " 2>/dev/null || echo "unknown")
-    
+
     echo "  [${ELAPSED}s] Window: $CURRENT_TITLE"
 done
 

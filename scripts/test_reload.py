@@ -490,14 +490,14 @@ def test_swarm_session_detail():
 def test_reload_signal_chain_integrity():
     """
     Full chain integrity check (without actually reloading):
-    
+
     1. send_reload_signal() fires watch::Sender (non-blocking, sync)
     2. await_reload_signal() receives via watch::Receiver.changed()
     3. graceful_shutdown_sessions() signals InterruptSignal for 'running' sessions
     4. Agent's select! unblocks on shutdown_signal.notified()
     5. Tool task is aborted, session checkpoints
     6. Server exec's into new binary
-    
+
     We verify steps 1-3 are wired correctly by checking:
     - Server is not deadlocked
     - swarm_members status tracking is accurate

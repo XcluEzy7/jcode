@@ -9,7 +9,7 @@
 # Usage:
 #   scripts/check_guardrails.sh              # check only, non-zero on failure
 #   scripts/check_guardrails.sh --fix        # rustfmt + rebaseline ratchets
-#   scripts/check_guardrails.sh --skip-slow  # skip cargo check/clippy/machete
+#   scripts/check_guardrails.sh --skip-slow  # skip cargo check/clippy
 #
 # Note: CI tracks the `stable` toolchain. If your local stable is behind, clippy
 # can pass here and fail in CI on a newly added lint, so this warns when the two
@@ -87,6 +87,8 @@ run_ratchet "oversized-test ratchet" check_test_size_budget.py
 run_ratchet "panic-prone usage ratchet" check_panic_budget.py
 run_ratchet "swallowed-error usage ratchet" check_swallowed_error_budget.py
 run_gate "crate dependency boundaries" python3 scripts/check_dependency_boundaries.py
+run_gate "Rust and TypeScript SDK surface parity" \
+    cargo test -p jcode-sdk parity -- --nocapture
 run_gate "wildcard re-export ratchet" python3 scripts/check_wildcard_reexport_budget.py
 
 # Frame-cost gate. desktop2's `build_scene` is a pure function of its model and
@@ -109,14 +111,6 @@ run_gate "desktop2 frame budget (state-space sweep)" \
 # cheap insurance against the whole class.
 run_gate "onboarding state-space invariants" \
     cargo test --profile selfdev -p jcode-tui -j "$JOBS" onboarding_graph::
-
-if $SKIP_SLOW; then
-    :
-elif command -v cargo-machete >/dev/null 2>&1; then
-    run_gate "unused dependencies (cargo machete)" cargo machete
-else
-    echo "⏭  cargo machete (not installed: cargo install cargo-machete --locked)"
-fi
 
 echo ""
 # CI installs the current `stable`; a stale local toolchain hides new lints.

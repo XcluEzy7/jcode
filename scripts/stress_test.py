@@ -40,7 +40,7 @@ def debug_cmd(cmd, timeout=10):
         sock.connect(DEBUG_SOCK)
         req = {"type": "debug_command", "id": 1, "command": cmd}
         sock.send((json.dumps(req) + "\n").encode())
-        
+
         # Read until we get a complete JSON response
         buf = b""
         while True:
@@ -70,7 +70,7 @@ def get_server_pid():
                 return int(parts[1])
     except:
         pass
-    
+
     # Fallback: find the oldest jcode process (likely the server)
     try:
         result = subprocess.run(
@@ -195,7 +195,7 @@ for i in range(1, NUM_INSTANCES + 1):
     t1 = time.monotonic()
     elapsed_ms = (t1 - t0) * 1000
     create_times.append(elapsed_ms)
-    
+
     if resp.get("ok"):
         try:
             session_data = json.loads(resp["output"])
@@ -301,7 +301,7 @@ for i, sid in enumerate(created_sessions, 1):
     t1 = time.monotonic()
     elapsed_ms = (t1 - t0) * 1000
     destroy_times.append(elapsed_ms)
-    
+
     if not resp.get("ok"):
         destroy_errors.append((i, resp.get("error", resp.get("output", "unknown"))))
 
