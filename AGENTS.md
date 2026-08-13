@@ -9,22 +9,26 @@
   or other agents yourself; tell the user and let them decide how to proceed.
 - `just` is the canonical repository command interface. After editing, run targeted tests,
   then `just check-fast`, and run `just quality` before presenting work as complete.
+  See [`just/`](just/AGENTS.md) for the recipe module layout.
 - Use `mise install --locked` to install developer tools. Do not add independent copies of
   quality commands to hooks, workflows, or ad hoc scripts. `prek` and GitHub Actions call
   the same `just` recipes.
 - For live Jcode runtime changes, continue to use `selfdev build`, `selfdev test`, or
   `selfdev build-reload`. `just` does not replace coordinated self-development activation.
+  See [`scripts/`](scripts/AGENTS.md) for build helpers and guardrail scripts.
 
 ## Install Notes
 - `~/.local/bin/jcode` is the launcher symlink used from `PATH`.
-- `~/.jcode/builds/current/jcode` is the active local/source-build channel; self-dev builds and `scripts/install_release.sh` point the launcher here.
-- `~/.jcode/builds/stable/jcode` is the stable release channel; `scripts/install.sh` installs this and points the launcher here.
+- `~/.jcode/builds/current/jcode` is the active local/source-build channel; self-dev builds and [scripts/install_release.sh](scripts/install_release.sh) point the launcher here.
+- `~/.jcode/builds/stable/jcode` is the stable release channel; [scripts/install.sh](scripts/install.sh) installs this and points the launcher here.
 - `~/.jcode/builds/versions/<version>/jcode` stores immutable binaries.
 - `~/.jcode/builds/canary/jcode` still exists for canary/testing flows, but it is not the primary self-dev install path.
-- On Windows, the equivalents are `%LOCALAPPDATA%\\jcode\\bin\\jcode.exe` for the launcher, `%LOCALAPPDATA%\\jcode\\builds\\stable\\jcode.exe` for stable, and `%LOCALAPPDATA%\\jcode\\builds\\versions\\<version>\\jcode.exe` for immutable installs; `scripts/install.ps1` currently installs the stable channel.
+- On Windows, the equivalents are `%LOCALAPPDATA%\\jcode\\bin\\jcode.exe` for the launcher, `%LOCALAPPDATA%\\jcode\\builds\\stable\\jcode.exe` for stable, and `%LOCALAPPDATA%\\jcode\\builds\\versions\\<version>\\jcode.exe` for immutable installs; [scripts/install.ps1](scripts/install.ps1) currently installs the stable channel.
 - Ensure `~/.local/bin` is **before** `~/.cargo/bin` in `PATH`.
 
 ## Verifying a change at runtime
+
+See [`scripts/`](scripts/AGENTS.md) for the build helper and guardrail script reference.
 
 `cargo build` alone proves nothing about behavior. `jcode run` and interactive
 sessions are served by the long-lived daemon at
