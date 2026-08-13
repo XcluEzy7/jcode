@@ -64,7 +64,9 @@ pub(crate) use todos_render::swarm_plan_todos;
 use todos_render::{render_todos_compact, render_todos_expanded, render_todos_widget};
 #[cfg(test)]
 use usage_render::render_usage_pill;
-use usage_render::{render_context_usage_line, render_usage_compact, render_usage_widget};
+use usage_render::{
+    render_context_usage_line, render_usage_compact, render_usage_widget, usage_widget_line_count,
+};
 
 /// Types of info widgets that can be displayed
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -301,10 +303,9 @@ pub enum UsageProvider {
     Anthropic,
     /// OpenAI/Codex OAuth (shows subscription usage)
     OpenAI,
-    /// OpenRouter/API-key providers (shows token costs)
     CostBased,
-    /// GitHub Copilot (shows session token counts, no cost)
     Copilot,
+    Synthetic,
 }
 
 impl UsageProvider {
@@ -315,6 +316,7 @@ impl UsageProvider {
             UsageProvider::OpenAI => "OpenAI",
             UsageProvider::CostBased => "",
             UsageProvider::Copilot => "Copilot",
+            UsageProvider::Synthetic => "Synthetic",
         }
     }
 }
@@ -1194,17 +1196,7 @@ pub(crate) fn calculate_widget_height(
             }
             h
         }
-        WidgetKind::UsageLimits => {
-            if let Some(info) = data.usage_info.as_ref() {
-                if info.available {
-                    2 + if info.spark.is_some() { 1 } else { 0 }
-                } else {
-                    0
-                }
-            } else {
-                0
-            }
-        }
+        WidgetKind::UsageLimits => data.usage_info.as_ref().map_or(0, usage_widget_line_count),
         WidgetKind::KvCache => {
             let Some(cache) = data.cache_hit_info.as_ref() else {
                 return 0;

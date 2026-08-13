@@ -923,4 +923,38 @@ mod tests {
         assert!(details.contains("5h"));
         assert!(details.contains("now"));
     }
+
+    #[test]
+    fn synthetic_request_and_weekly_limits_render_in_overlay_details() {
+        let overlay = UsageOverlay::from_provider_reports(
+            &[jcode_usage_types::ProviderUsage {
+                provider_name: "Synthetic (API key)".to_string(),
+                limits: vec![
+                    jcode_usage_types::UsageLimit {
+                        name: "Requests".to_string(),
+                        usage_percent: 25.0,
+                        resets_at: Some("2026-08-14T00:00:00Z".to_string()),
+                    },
+                    jcode_usage_types::UsageLimit {
+                        name: "Weekly".to_string(),
+                        usage_percent: 40.0,
+                        resets_at: Some("2026-08-20T00:00:00Z".to_string()),
+                    },
+                ],
+                ..Default::default()
+            }],
+            false,
+            1,
+            1,
+            false,
+        );
+
+        let details = overlay.selected_item_detail_text();
+        assert!(details.contains("Requests"));
+        assert!(details.contains("Weekly"));
+        assert!(item_matches_filter(
+            overlay.selected_item().expect("selected item"),
+            "synthetic weekly"
+        ));
+    }
 }

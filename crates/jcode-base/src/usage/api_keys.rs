@@ -228,11 +228,11 @@ async fn fetch_compatible_profile_report(
         "synthetic" => {
             if let Some(api_key) = configured_key(profile.api_key_env, profile.env_file) {
                 match fetch_synthetic_quota(&api_key).await {
-                    Ok(limit) => {
+                    Ok(limits) => {
                         extra_info.push(("Key status".to_string(), "valid".to_string()));
                         let mut report = ProviderUsage {
                             provider_name: format!("{} (API key)", profile.display_name),
-                            limits: vec![limit],
+                            limits,
                             extra_info,
                             ..Default::default()
                         };
@@ -269,20 +269,14 @@ async fn fetch_compatible_profile_report(
     report
 }
 
-#[derive(Debug, serde::Deserialize)]
-struct SyntheticQuotaResponse {
-    subscription: SyntheticSubscriptionQuota,
+pub(super) async fn fetch_synthetic_api_key_report() -> Option<ProviderUsage> {
+    let profile = crate::provider_catalog::openai_compatible_profile_by_id("synthetic")?;
+    configured_key(profile.api_key_env, profile.env_file)?;
+
+    Some(fetch_compatible_profile_report(profile).await)
 }
 
-#[derive(Debug, serde::Deserialize)]
-struct SyntheticSubscriptionQuota {
-    limit: f64,
-    requests: f64,
-    #[serde(rename = "renewsAt")]
-    renews_at: Option<String>,
-}
-
-async fn fetch_synthetic_quota(api_key: &str) -> Result<UsageLimit> {
+async fn fetch_synthetic_quota(api_key: &str) -> Result<Vec<UsageLimit>> {
     let response = crate::provider::shared_http_client()
         .get("https://api.synthetic.new/v2/quotas")
         .header("Authorization", format!("Bearer {api_key}"))
@@ -300,21 +294,203 @@ async fn fetch_synthetic_quota(api_key: &str) -> Result<UsageLimit> {
     parse_synthetic_quota_response(&body)
 }
 
-fn parse_synthetic_quota_response(raw_body: &str) -> Result<UsageLimit> {
-    let quota: SyntheticQuotaResponse =
+fn parse_synthetic_quota_response(raw_body: &str) -> Result<Vec<UsageLimit>> {
+    let body: serde_json::Value =
         serde_json::from_str(raw_body).context("invalid quota response")?;
-    if !quota.subscription.limit.is_finite() || quota.subscription.limit <= 0.0 {
-        anyhow::bail!("quota response has no positive subscription limit");
+    let mut limits = Vec::new();
+    collect_synthetic_known_quota_limits(&body, &mut limits);
+    collect_synthetic_quota_limits(&body, None, &mut limits);
+    dedupe_synthetic_quota_limits(&mut limits);
+    limits.sort_by_key(|limit| synthetic_quota_sort_key(&limit.name));
+
+    if limits.is_empty() {
+        anyhow::bail!("quota response has no positive usage limits");
     }
 
-    Ok(UsageLimit {
-        name: "Subscription requests".to_string(),
-        usage_percent: usage_percent_from_used_limit(
-            quota.subscription.requests,
-            quota.subscription.limit,
+    Ok(limits)
+}
+
+fn collect_synthetic_known_quota_limits(value: &serde_json::Value, limits: &mut Vec<UsageLimit>) {
+    let Some(object) = value.as_object() else {
+        return;
+    };
+
+    if let Some(rolling) = object
+        .get("rollingFiveHourLimit")
+        .and_then(|value| value.as_object())
+        && let (Some(remaining), Some(max)) = (
+            synthetic_number_field(rolling, &["remaining"]),
+            synthetic_number_field(rolling, &["max", "limit"]),
+        )
+        && max.is_finite()
+        && max > 0.0
+    {
+        limits.push(UsageLimit {
+            name: "Requests".to_string(),
+            usage_percent: usage_percent_from_used_limit((max - remaining).max(0.0), max),
+            resets_at: synthetic_string_field(
+                rolling,
+                &["nextTickAt", "resetsAt", "renewsAt", "resetAt"],
+            ),
+        });
+    }
+
+    if let Some(weekly) = object
+        .get("weeklyTokenLimit")
+        .and_then(|value| value.as_object())
+        && let Some(percent_remaining) =
+            synthetic_number_field(weekly, &["percentRemaining", "remainingPercent"])
+    {
+        limits.push(UsageLimit {
+            name: "Weekly".to_string(),
+            usage_percent: (100.0 - percent_remaining).clamp(0.0, 100.0) as f32,
+            resets_at: synthetic_string_field(
+                weekly,
+                &["nextRegenAt", "renewsAt", "resetsAt", "resetAt"],
+            ),
+        });
+    }
+}
+
+fn collect_synthetic_quota_limits(
+    value: &serde_json::Value,
+    key_hint: Option<&str>,
+    limits: &mut Vec<UsageLimit>,
+) {
+    let Some(object) = value.as_object() else {
+        return;
+    };
+
+    if let (Some(used), Some(limit)) = (
+        synthetic_number_field(
+            object,
+            &[
+                "requests",
+                "used",
+                "usage",
+                "count",
+                "requestCount",
+                "usedRequests",
+            ],
         ),
-        resets_at: quota.subscription.renews_at,
-    })
+        synthetic_number_field(
+            object,
+            &[
+                "limit",
+                "max",
+                "quota",
+                "total",
+                "requestLimit",
+                "maxRequests",
+            ],
+        ),
+    ) && limit.is_finite()
+        && limit > 0.0
+    {
+        limits.push(UsageLimit {
+            name: synthetic_quota_limit_name(key_hint, object),
+            usage_percent: usage_percent_from_used_limit(used, limit),
+            resets_at: synthetic_string_field(
+                object,
+                &[
+                    "renewsAt",
+                    "resetsAt",
+                    "resetAt",
+                    "reset_at",
+                    "periodEnd",
+                    "period_end",
+                    "expiresAt",
+                ],
+            ),
+        });
+    }
+
+    for (key, child) in object {
+        collect_synthetic_quota_limits(child, Some(key), limits);
+    }
+}
+
+fn synthetic_number_field(
+    object: &serde_json::Map<String, serde_json::Value>,
+    keys: &[&str],
+) -> Option<f64> {
+    for key in keys {
+        let Some(value) = object.get(*key) else {
+            continue;
+        };
+        if let Some(number) = value.as_f64() {
+            return Some(number);
+        }
+        if let Some(text) = value.as_str()
+            && let Ok(number) = text.parse::<f64>()
+        {
+            return Some(number);
+        }
+    }
+    None
+}
+
+fn synthetic_string_field(
+    object: &serde_json::Map<String, serde_json::Value>,
+    keys: &[&str],
+) -> Option<String> {
+    keys.iter()
+        .find_map(|key| object.get(*key).and_then(|value| value.as_str()))
+        .map(ToString::to_string)
+}
+
+fn synthetic_quota_limit_name(
+    key_hint: Option<&str>,
+    object: &serde_json::Map<String, serde_json::Value>,
+) -> String {
+    if let Some(label) = synthetic_string_field(object, &["name", "label", "metric"]) {
+        return synthetic_quota_display_name(&label);
+    }
+    synthetic_quota_display_name(key_hint.unwrap_or("requests"))
+}
+
+fn synthetic_quota_display_name(raw: &str) -> String {
+    let normalized = raw.trim().replace(['_', '-'], " ").to_ascii_lowercase();
+    if normalized.contains("week") {
+        "Weekly".to_string()
+    } else if normalized.contains("request") || normalized.contains("subscription") {
+        "Requests".to_string()
+    } else {
+        title_case_words(&normalized)
+    }
+}
+
+fn title_case_words(value: &str) -> String {
+    let title = value
+        .split_whitespace()
+        .filter(|word| !word.is_empty())
+        .map(|word| {
+            let mut chars = word.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().to_string() + chars.as_str(),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    if title.is_empty() {
+        "Requests".to_string()
+    } else {
+        title
+    }
+}
+
+fn synthetic_quota_sort_key(name: &str) -> usize {
+    match name {
+        "Requests" => 0,
+        "Weekly" => 1,
+        _ => 2,
+    }
+}
+
+fn dedupe_synthetic_quota_limits(limits: &mut Vec<UsageLimit>) {
+    let mut seen = std::collections::BTreeSet::new();
+    limits.retain(|limit| seen.insert(limit.name.clone()));
 }
 
 #[cfg(test)]
@@ -323,14 +499,75 @@ mod tests {
 
     #[test]
     fn synthetic_quota_maps_requests_to_subscription_usage() {
-        let limit = parse_synthetic_quota_response(
+        let limits = parse_synthetic_quota_response(
             r#"{"subscription":{"limit":135,"requests":27,"renewsAt":"2026-09-21T14:36:14.288Z"}}"#,
         )
         .expect("quota response should parse");
 
-        assert_eq!(limit.name, "Subscription requests");
-        assert!((limit.usage_percent - 20.0).abs() < f32::EPSILON);
-        assert_eq!(limit.resets_at.as_deref(), Some("2026-09-21T14:36:14.288Z"));
+        assert_eq!(limits.len(), 1);
+        assert_eq!(limits[0].name, "Requests");
+        assert!((limits[0].usage_percent - 20.0).abs() < f32::EPSILON);
+        assert_eq!(
+            limits[0].resets_at.as_deref(),
+            Some("2026-09-21T14:36:14.288Z")
+        );
+    }
+
+    #[test]
+    fn synthetic_quota_maps_request_and_weekly_usage_metrics() {
+        let limits = parse_synthetic_quota_response(
+            r#"{
+                "usage": {
+                    "requests": {"limit": 100, "used": 25, "resetsAt": "2026-08-14T00:00:00Z"},
+                    "weekly": {"limit": "1000", "requests": "400", "renewsAt": "2026-08-20T00:00:00Z"}
+                }
+            }"#,
+        )
+        .expect("quota response should parse");
+
+        assert_eq!(limits.len(), 2);
+        assert_eq!(limits[0].name, "Requests");
+        assert!((limits[0].usage_percent - 25.0).abs() < f32::EPSILON);
+        assert_eq!(limits[1].name, "Weekly");
+        assert!((limits[1].usage_percent - 40.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn synthetic_quota_maps_rolling_requests_and_weekly_remaining_metrics() {
+        let limits = parse_synthetic_quota_response(
+            r#"{
+                "subscription": {
+                    "limit": 600,
+                    "requests": 0,
+                    "renewsAt": "2026-04-30T20:18:54.144Z"
+                },
+                "weeklyTokenLimit": {
+                    "nextRegenAt": "2026-03-30T16:20:39.000Z",
+                    "percentRemaining": 63
+                },
+                "rollingFiveHourLimit": {
+                    "nextTickAt": "2026-03-30T15:30:29.000Z",
+                    "remaining": 450,
+                    "max": 600,
+                    "limited": false
+                }
+            }"#,
+        )
+        .expect("quota response should parse");
+
+        assert_eq!(limits.len(), 2);
+        assert_eq!(limits[0].name, "Requests");
+        assert!((limits[0].usage_percent - 25.0).abs() < f32::EPSILON);
+        assert_eq!(
+            limits[0].resets_at.as_deref(),
+            Some("2026-03-30T15:30:29.000Z")
+        );
+        assert_eq!(limits[1].name, "Weekly");
+        assert!((limits[1].usage_percent - 37.0).abs() < f32::EPSILON);
+        assert_eq!(
+            limits[1].resets_at.as_deref(),
+            Some("2026-03-30T16:20:39.000Z")
+        );
     }
 
     #[test]
@@ -340,7 +577,7 @@ mod tests {
         )
         .expect_err("zero quota limits are not usable");
 
-        assert!(error.to_string().contains("positive subscription limit"));
+        assert!(error.to_string().contains("positive usage limits"));
     }
 }
 

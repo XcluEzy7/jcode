@@ -547,6 +547,16 @@ fn enqueue_openai_usage_tasks(tasks: &mut tokio::task::JoinSet<Option<ProviderUs
 async fn sync_cached_usage_from_reports(results: &[ProviderUsage]) {
     sync_active_anthropic_usage_from_reports(results).await;
     sync_openai_usage_from_reports(results).await;
+    sync_synthetic_usage_from_reports(results).await;
+}
+
+async fn sync_synthetic_usage_from_reports(results: &[ProviderUsage]) {
+    if let Some(report) = results
+        .iter()
+        .find(|report| report.provider_name.starts_with("Synthetic"))
+    {
+        accessors::update_synthetic_usage_cache(report.clone()).await;
+    }
 }
 
 async fn sync_active_anthropic_usage_from_reports(results: &[ProviderUsage]) {

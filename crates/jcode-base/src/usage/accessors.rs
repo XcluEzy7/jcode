@@ -157,6 +157,106 @@ pub fn get_openai_usage_sync() -> OpenAIUsageData {
     OpenAIUsageData::default()
 }
 
+#[derive(Debug, Clone, Default)]
+struct SyntheticUsageCache {
+    report: ProviderUsage,
+    fetched_at: Option<Instant>,
+}
+
+impl SyntheticUsageCache {
+    fn is_stale(&self) -> bool {
+        self.fetched_at
+            .map(|fetched| fetched.elapsed() > CACHE_DURATION)
+            .unwrap_or(true)
+    }
+}
+
+static SYNTHETIC_USAGE: tokio::sync::OnceCell<Arc<RwLock<SyntheticUsageCache>>> =
+    tokio::sync::OnceCell::const_new();
+static SYNTHETIC_REFRESH_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+
+async fn get_synthetic_usage_cell() -> Arc<RwLock<SyntheticUsageCache>> {
+    SYNTHETIC_USAGE
+        .get_or_init(|| async { Arc::new(RwLock::new(SyntheticUsageCache::default())) })
+        .await
+        .clone()
+}
+
+async fn fetch_synthetic_usage_data() -> ProviderUsage {
+    super::api_keys::fetch_synthetic_api_key_report()
+        .await
+        .unwrap_or_else(|| ProviderUsage {
+            provider_name: "Synthetic (API key)".to_string(),
+            error: Some("No Synthetic API key found".to_string()),
+            ..Default::default()
+        })
+}
+
+async fn refresh_synthetic_usage(usage: Arc<RwLock<SyntheticUsageCache>>) {
+    let report = fetch_synthetic_usage_data().await;
+    set_synthetic_usage_cache(usage, report).await;
+}
+
+async fn set_synthetic_usage_cache(usage: Arc<RwLock<SyntheticUsageCache>>, report: ProviderUsage) {
+    *usage.write().await = SyntheticUsageCache {
+        report,
+        fetched_at: Some(Instant::now()),
+    };
+}
+
+pub(super) async fn update_synthetic_usage_cache(report: ProviderUsage) {
+    let usage = get_synthetic_usage_cell().await;
+    set_synthetic_usage_cache(usage, report).await;
+}
+
+fn try_spawn_synthetic_refresh(usage: Arc<RwLock<SyntheticUsageCache>>) {
+    if SYNTHETIC_REFRESH_IN_FLIGHT
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return;
+    }
+
+    tokio::spawn(async move {
+        refresh_synthetic_usage(usage).await;
+        SYNTHETIC_REFRESH_IN_FLIGHT.store(false, Ordering::SeqCst);
+    });
+}
+
+pub async fn get_synthetic_usage() -> ProviderUsage {
+    let usage = get_synthetic_usage_cell().await;
+
+    let (should_refresh, current_report) = {
+        let data = usage.read().await;
+        (data.is_stale(), data.report.clone())
+    };
+
+    if should_refresh {
+        try_spawn_synthetic_refresh(usage.clone());
+    }
+
+    current_report
+}
+
+pub fn get_synthetic_usage_sync() -> ProviderUsage {
+    if let Some(usage) = SYNTHETIC_USAGE.get()
+        && let Ok(data) = usage.try_read()
+    {
+        if data.is_stale() {
+            try_spawn_synthetic_refresh(usage.clone());
+        }
+        return data.report.clone();
+    }
+
+    if tokio::runtime::Handle::try_current().is_ok() {
+        tokio::spawn(async {
+            get_synthetic_usage().await;
+        });
+    }
+
+    ProviderUsage::default()
+}
+
 /// Check if extra usage (1M context, etc.) is enabled for the account.
 /// Returns false if unknown/not yet fetched.
 pub fn has_extra_usage() -> bool {

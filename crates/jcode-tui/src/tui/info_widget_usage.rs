@@ -3,6 +3,23 @@ use crate::tui::color_support::rgb;
 use ratatui::prelude::*;
 use unicode_width::UnicodeWidthStr;
 
+pub(super) fn usage_widget_line_count(info: &UsageInfo) -> u16 {
+    if !info.available {
+        return 0;
+    }
+    match info.provider {
+        UsageProvider::CostBased => 2,
+        UsageProvider::Copilot => 1,
+        _ => {
+            let label_line = u16::from(!info.provider.label().is_empty());
+            label_line
+                + u16::from(info.primary_limit_label.is_some())
+                + u16::from(info.secondary_limit_label.is_some())
+                + u16::from(info.spark.is_some())
+        }
+    }
+}
+
 pub(super) fn render_usage_widget(data: &InfoWidgetData, inner: Rect) -> Vec<Line<'static>> {
     let Some(info) = &data.usage_info else {
         return Vec::new();
@@ -195,7 +212,7 @@ fn render_labeled_bar(
         rgb(100, 200, 100)
     };
 
-    const LABEL_WIDTH: usize = 7;
+    const LABEL_WIDTH: usize = 8;
     const MIN_BAR_WIDTH: usize = 4;
 
     let full_suffix = match reset_time {
@@ -298,6 +315,28 @@ mod tests {
         assert!(!text.contains("5-hour"));
         assert!(!text.contains("Weekly"));
         assert_eq!(lines.len(), 2); // Provider label plus one quota bar.
+    }
+
+    #[test]
+    fn synthetic_usage_renders_request_and_weekly_limits() {
+        let info = UsageInfo {
+            provider: UsageProvider::Synthetic,
+            primary_limit_label: Some("Requests".to_string()),
+            five_hour: 0.25,
+            secondary_limit_label: Some("Weekly".to_string()),
+            seven_day: 0.40,
+            available: true,
+            ..Default::default()
+        };
+
+        let lines = render_usage_compact(&info, 40);
+        let text = lines.iter().map(line_text).collect::<Vec<_>>().join("\n");
+
+        assert!(text.contains("Synthetic limits"));
+        assert!(text.contains("Requests"));
+        assert!(text.contains("Weekly"));
+        assert!(text.contains("75% left"));
+        assert!(text.contains("60% left"));
     }
 }
 
