@@ -1192,3 +1192,283 @@ fn test_recover_within_budget_summary_line_variants() {
     assert!(line.contains("shortened 5 large tool result(s)"));
     assert!(!line.contains("dropped"));
 }
+
+// ── summary size cap tests ─────────────────────────────────
+
+/// Provider that returns a fixed (potentially huge) summary output, used to
+/// exercise the output-cap path in `complete_simple_with_max_tokens` and the
+/// post-apply size guard.
+struct FixedOutputProvider {
+    output: String,
+}
+
+#[async_trait::async_trait]
+impl Provider for FixedOutputProvider {
+    async fn complete(
+        &self,
+        _messages: &[Message],
+        _tools: &[crate::message::ToolDefinition],
+        _system: &str,
+        _resume_session_id: Option<&str>,
+    ) -> Result<EventStream> {
+        Ok(Box::pin(futures::stream::empty()))
+    }
+
+    fn name(&self) -> &str {
+        "fixed-output"
+    }
+
+    fn fork(&self) -> Arc<dyn Provider> {
+        Arc::new(FixedOutputProvider {
+            output: self.output.clone(),
+        })
+    }
+
+    async fn complete_simple(&self, _prompt: &str, _system: &str) -> Result<String> {
+        Ok(self.output.clone())
+    }
+}
+
+#[tokio::test]
+async fn test_complete_simple_with_max_tokens_truncates_long_output() {
+    let provider: Arc<dyn Provider> = Arc::new(FixedOutputProvider {
+        output: "x".repeat(100_000),
+    });
+    let out = provider
+        .complete_simple_with_max_tokens("prompt", "system", 10)
+        .await
+        .expect("completion should succeed");
+    // 10 tokens * 4 chars = 40 chars
+    assert_eq!(out.len(), 40);
+    assert!(out.chars().all(|c| c == 'x'));
+}
+
+#[tokio::test]
+async fn test_complete_simple_with_max_tokens_passes_short_output() {
+    let provider: Arc<dyn Provider> = Arc::new(MockSummaryProvider);
+    let out = provider
+        .complete_simple_with_max_tokens("hi", "sys", 100)
+        .await
+        .expect("completion should succeed");
+    // Short output is untouched by the cap.
+    assert_eq!(out, "summary(2 chars)");
+}
+
+#[tokio::test]
+async fn test_complete_simple_with_max_tokens_truncates_on_char_boundary() {
+    // Each "€" is 3 bytes; a 4-char cap (1 token) must back off to the nearest
+    // char boundary (3 bytes), not split a multibyte char.
+    let provider: Arc<dyn Provider> = Arc::new(FixedOutputProvider {
+        output: "€".repeat(50),
+    });
+    let out = provider
+        .complete_simple_with_max_tokens("prompt", "system", 1)
+        .await
+        .expect("completion should succeed");
+    assert_eq!(out, "€");
+}
+
+#[tokio::test]
+async fn test_force_compact_applies_oversized_summary_guard() {
+    // Budget of 1_000 tokens means the post-apply guard allows at most
+    // (1_000 / 10) * 4 = 400 summary chars, far below the 16k-char generation
+    // cap, so the guard is the binding constraint.
+    let mut manager = CompactionManager::new().with_budget(1_000);
+    let mut messages = Vec::new();
+    for i in 0..30 {
+        messages.push(make_text_message(
+            Role::User,
+            &format!("Turn {} {}", i, "x".repeat(120)),
+        ));
+        manager.notify_message_added();
+    }
+
+    let provider: Arc<dyn Provider> = Arc::new(FixedOutputProvider {
+        output: "y".repeat(50_000),
+    });
+    manager
+        .force_compact_with(&messages, provider)
+        .expect("manual compaction should start");
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline {
+        manager.check_and_apply_compaction();
+        if manager.stats().has_summary {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    let summary = manager
+        .active_summary
+        .as_ref()
+        .expect("summary should be applied after compaction completes");
+    let max_summary_chars = (1_000 / 10) * CHARS_PER_TOKEN;
+    assert!(
+        summary.text.len() <= max_summary_chars,
+        "summary ({} chars) should be truncated to the 10%-of-budget guard ({} chars)",
+        summary.text.len(),
+        max_summary_chars,
+    );
+    assert!(!summary.text.is_empty());
+}
+
+#[test]
+fn dynamic_mode_hard_compact_event_reports_zone_transition_and_action() {
+    let mut manager = CompactionManager::new().with_budget(100_000);
+    manager.set_mode(crate::config::CompactionMode::Dynamic);
+    manager
+        .set_dynamic_config(crate::config::DynamicCompactionConfig::default())
+        .expect("default dynamic thresholds should be valid");
+
+    let mut messages = Vec::new();
+    for turn in 0..40 {
+        messages.push(make_text_message(Role::User, &format!("turn {turn}")));
+        manager.notify_message_added();
+    }
+    // Observed tokens place the context in the Rescue zone (>= 0.80).
+    manager.update_observed_input_tokens(85_000);
+    assert_eq!(
+        manager.dynamic_context_zone_with(&messages),
+        crate::config::DynamicContextZone::Rescue
+    );
+
+    manager
+        .hard_compact_with(&messages)
+        .expect("hard compaction should succeed");
+
+    let event = manager
+        .take_compaction_event()
+        .expect("hard compaction should publish an event");
+    assert_eq!(
+        event.zone_before.as_deref(),
+        Some("rescue"),
+        "event should record the Dynamic zone before the action"
+    );
+    assert_eq!(
+        event.zone_after.as_deref(),
+        Some("healthy"),
+        "event should record the Dynamic zone after the action"
+    );
+    assert_eq!(
+        event.action_kind.as_deref(),
+        Some("hard_compact"),
+        "synchronous emergency drops must identify as hard_compact"
+    );
+}
+
+#[test]
+fn reactive_mode_hard_compact_event_omits_zones() {
+    let mut manager = CompactionManager::new().with_budget(100_000);
+    let mut messages = Vec::new();
+    for turn in 0..40 {
+        messages.push(make_text_message(Role::User, &format!("turn {turn}")));
+        manager.notify_message_added();
+    }
+    manager.update_observed_input_tokens(85_000);
+
+    manager
+        .hard_compact_with(&messages)
+        .expect("hard compaction should succeed");
+
+    let event = manager
+        .take_compaction_event()
+        .expect("hard compaction should publish an event");
+    assert!(
+        event.zone_before.is_none() && event.zone_after.is_none(),
+        "non-Dynamic modes have no context zones to report: {event:?}"
+    );
+    assert_eq!(event.action_kind.as_deref(), Some("hard_compact"));
+}
+
+#[tokio::test]
+async fn dynamic_mode_background_compaction_event_reports_zones_and_action() {
+    let mut manager = CompactionManager::new().with_budget(100_000);
+    manager.set_mode(crate::config::CompactionMode::Dynamic);
+    manager
+        .set_dynamic_config(crate::config::DynamicCompactionConfig::default())
+        .expect("default dynamic thresholds should be valid");
+
+    let mut messages = Vec::new();
+    for turn in 0..20 {
+        messages.push(make_text_message(Role::User, &format!("turn {turn}")));
+        manager.notify_message_added();
+    }
+    // 60% usage lands exactly in the Compact zone and starts background work.
+    manager.update_observed_input_tokens(60_000);
+
+    let provider: Arc<dyn Provider> = Arc::new(MockSummaryProvider);
+    assert_eq!(
+        manager.ensure_context_fits(&messages, provider),
+        CompactionAction::BackgroundStarted {
+            trigger: "dynamic".to_string(),
+        }
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let event = loop {
+        if let Some(event) = manager.poll_compaction_event_with(&messages) {
+            break event;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for background compaction event"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+
+    assert_eq!(event.trigger, "dynamic");
+    assert_eq!(
+        event.zone_before.as_deref(),
+        Some("compact"),
+        "event should record the Compact zone that started the action"
+    );
+    assert_eq!(
+        event.zone_after.as_deref(),
+        Some("healthy"),
+        "event should record the post-compaction zone"
+    );
+    assert_eq!(
+        event.action_kind.as_deref(),
+        Some("background"),
+        "background summaries must identify as background"
+    );
+}
+
+#[tokio::test]
+async fn reactive_mode_background_compaction_event_omits_zones() {
+    let mut manager = CompactionManager::new().with_budget(1_000);
+    let mut messages = Vec::new();
+    for turn in 0..20 {
+        messages.push(make_text_message(Role::User, &format!("msg {turn}")));
+        manager.notify_message_added();
+    }
+    manager.update_observed_input_tokens(850);
+
+    let provider: Arc<dyn Provider> = Arc::new(MockSummaryProvider);
+    assert_eq!(
+        manager.ensure_context_fits(&messages, provider),
+        CompactionAction::BackgroundStarted {
+            trigger: "reactive".to_string()
+        }
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let event = loop {
+        if let Some(event) = manager.poll_compaction_event_with(&messages) {
+            break event;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for background compaction event"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+
+    assert_eq!(event.trigger, "reactive");
+    assert!(
+        event.zone_before.is_none() && event.zone_after.is_none(),
+        "Reactive mode events must not claim Dynamic zones: {event:?}"
+    );
+    assert_eq!(event.action_kind.as_deref(), Some("background"));
+}

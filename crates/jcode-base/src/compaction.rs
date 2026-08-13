@@ -38,11 +38,19 @@ pub use jcode_compaction_core::{
     emergency_strip_large_images, emergency_truncate_large_payloads, estimate_compaction_tokens,
     is_request_payload_too_large_error, mean_embedding, message_char_count, safe_compaction_cutoff,
     semantic_cache_key, semantic_goal_text, semantic_message_text, strip_large_images_in_contents,
-    summary_payload_char_count,
+    summary_payload_char_count, truncate_str_boundary,
 };
 
 const HARD_THRESHOLD_PENDING_WAIT_MS: u64 = 15_000;
 const HARD_THRESHOLD_PENDING_POLL_MS: u64 = 50;
+
+/// Maximum size of a generated compaction summary, in tokens.
+///
+/// Summaries are fed back into the next compaction prompt, so without a cap
+/// they can grow on every merge. Providers that do not expose a native
+/// output limit get a client-side char-boundary truncation via
+/// `Provider::complete_simple_with_max_tokens`.
+const COMPACTION_SUMMARY_MAX_TOKENS: usize = 4096;
 
 /// Result from background compaction task
 struct CompactionResult {
@@ -1208,12 +1216,29 @@ impl CompactionManager {
                     .take(self.pending_cutoff)
                     .map(message_char_count)
                     .sum();
-                let summary = Summary {
+                let mut summary = Summary {
                     text: result.summary_text,
                     openai_encrypted_content: result.openai_encrypted_content,
                     covers_up_to_turn: result.covers_up_to_turn,
                     original_turn_count: self.pending_cutoff,
                 };
+
+                // Post-apply size guard: the summary is fed back into the next
+                // compaction prompt, so never let it exceed a sane fraction of
+                // the token budget. Generation is capped at
+                // COMPACTION_SUMMARY_MAX_TOKENS, but native-compaction results
+                // and future overrides can still produce larger text; enforce
+                // the budget fraction here as the single choke point.
+                let max_summary_chars = (self.token_budget / 10).saturating_mul(CHARS_PER_TOKEN);
+                if summary.text.len() > max_summary_chars {
+                    crate::logging::warn(&format!(
+                        "[compaction] Generated summary exceeded 10% of token budget ({} chars > {} chars); truncating",
+                        summary.text.len(),
+                        max_summary_chars,
+                    ));
+                    summary.text =
+                        truncate_str_boundary(&summary.text, max_summary_chars).to_string();
+                }
 
                 // Advance the compacted count — these messages are now summarized
                 self.compacted_count = self.compacted_count.saturating_add(self.pending_cutoff);
@@ -1230,6 +1255,7 @@ impl CompactionManager {
                 self.discard_oversized_openai_native_compaction();
                 self.observed_input_tokens = None;
                 let post_tokens = self.effective_token_count_with(all_messages) as u64;
+                let (zone_before, zone_after) = self.event_zones_dynamic(pre_tokens, post_tokens);
                 self.last_compaction = Some(CompactionEvent {
                     trigger: trigger.clone(),
                     pre_tokens: Some(pre_tokens),
@@ -1243,6 +1269,9 @@ impl CompactionManager {
                         .as_ref()
                         .map(|summary| summary.text.len()),
                     active_messages: Some(self.active_messages_count()),
+                    zone_before,
+                    zone_after,
+                    action_kind: Some("background".to_string()),
                 });
                 crate::logging::info(&format!(
                     "[TIMING] compaction_complete: trigger={}, duration={}ms, pre_tokens={}, post_tokens={}, tokens_saved={}, messages_compacted={}, summary_chars={}, active_messages={}",
@@ -1388,6 +1417,28 @@ impl CompactionManager {
 
     fn mode_trigger_label(&self) -> &'static str {
         self.mode.as_str()
+    }
+
+    /// Compute the Dynamic context-health zones bracketing a compaction
+    /// action from its pre/post token counts. Zones only exist when Dynamic
+    /// mode is active; other modes report `None` so events stay unchanged.
+    fn event_zones_dynamic(
+        &self,
+        pre_tokens: u64,
+        post_tokens: u64,
+    ) -> (Option<String>, Option<String>) {
+        if !matches!(self.mode, crate::config::CompactionMode::Dynamic) {
+            return (None, None);
+        }
+        let dynamic = &self.compaction_config.dynamic;
+        let budget = self.token_budget.max(1) as f32;
+        let zone = |tokens: u64| {
+            dynamic
+                .zone_for_usage(tokens as f32 / budget)
+                .as_str()
+                .to_string()
+        };
+        (Some(zone(pre_tokens)), Some(zone(post_tokens)))
     }
 
     /// Get the number of compacted (summarized) messages
@@ -1577,6 +1628,7 @@ impl CompactionManager {
         self.active_summary = Some(summary);
         self.observed_input_tokens = None;
         let post_tokens = self.effective_token_count_with(all_messages) as u64;
+        let (zone_before, zone_after) = self.event_zones_dynamic(pre_tokens, post_tokens);
         self.last_compaction = Some(CompactionEvent {
             trigger: "hard_compact".to_string(),
             pre_tokens: Some(pre_tokens),
@@ -1590,6 +1642,9 @@ impl CompactionManager {
                 .as_ref()
                 .map(|summary| summary.text.len()),
             active_messages: Some(self.active_messages_count()),
+            zone_before,
+            zone_after,
+            action_kind: Some("hard_compact".to_string()),
         });
         self.log_compaction_outcome(CompactionOutcomeLog {
             trigger: "hard_compact",
@@ -1776,11 +1831,14 @@ async fn generate_compaction_artifact(
     let max_prompt_chars = provider.context_window().saturating_sub(4000) * CHARS_PER_TOKEN;
     let prompt = build_compaction_prompt(&messages, existing_summary.as_ref(), max_prompt_chars);
 
-    // Generate summary using simple completion
+    // Generate summary using simple completion, capped so the summary cannot
+    // grow without bound. The default trait impl enforces this by truncating
+    // `complete_simple` output client-side.
     let summary = provider
-        .complete_simple(
+        .complete_simple_with_max_tokens(
             &prompt,
             "You are a helpful assistant that summarizes conversations.",
+            COMPACTION_SUMMARY_MAX_TOKENS,
         )
         .await?;
 

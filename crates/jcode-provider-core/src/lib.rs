@@ -484,6 +484,38 @@ pub trait Provider: Send + Sync {
 
         Ok(result)
     }
+
+    /// Simple completion with a capped output size.
+    ///
+    /// `max_tokens` is interpreted against a 4-chars-per-token heuristic: the
+    /// returned text is truncated (on a char boundary) to `max_tokens * 4`
+    /// characters. The default implementation calls [`Self::complete_simple`]
+    /// and truncates, since most providers expose no max-output-tokens knob
+    /// through this trait. Providers with a native limit may override this to
+    /// enforce the cap server-side instead.
+    async fn complete_simple_with_max_tokens(
+        &self,
+        prompt: &str,
+        system: &str,
+        max_tokens: usize,
+    ) -> Result<String> {
+        const CHARS_PER_TOKEN: usize = 4;
+        let text = self.complete_simple(prompt, system).await?;
+        let max_chars = max_tokens.saturating_mul(CHARS_PER_TOKEN);
+        Ok(truncate_str_char_boundary(text, max_chars))
+    }
+}
+
+/// Truncate a string to at most `max_bytes` bytes on a char boundary.
+fn truncate_str_char_boundary(value: String, max_bytes: usize) -> String {
+    if value.len() <= max_bytes {
+        return value;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    value[..end].to_string()
 }
 
 /// Premium request conservation mode for Copilot-compatible providers.
