@@ -1419,7 +1419,7 @@ pub async fn run_transcript_command(
     mode: crate::protocol::TranscriptMode,
     session: Option<String>,
 ) -> Result<()> {
-    let text = if let Some(text) = text {
+    let mut text = if let Some(text) = text {
         text
     } else {
         let mut stdin = String::new();
@@ -1430,6 +1430,15 @@ pub async fn run_transcript_command(
         }
         trimmed.to_string()
     };
+
+    // When sending to another session, prepend available MCP server context so
+    // the receiving agent knows what tools are available without reloading.
+    if session.is_some() {
+        let mcp_context = list_connected_mcp_servers();
+        if !mcp_context.is_empty() {
+            text = format!("{mcp_context}\n\n{text}");
+        }
+    }
 
     let mut client = crate::server::Client::connect_debug().await?;
     let request_id = client.send_transcript(&text, mode, session).await?;
@@ -1444,6 +1453,32 @@ pub async fn run_transcript_command(
             _ => {}
         }
     }
+}
+
+/// List MCP servers registered in `~/.jcode/mcp.json` so transcript messages to
+/// other sessions carry context about available tools.
+fn list_connected_mcp_servers() -> String {
+    let mcp_path = crate::storage::jcode_dir()
+        .unwrap_or_default()
+        .join("mcp.json");
+    let Ok(content) = std::fs::read_to_string(&mcp_path) else {
+        return String::new();
+    };
+    let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&content) else {
+        return String::new();
+    };
+    let Some(servers) = parsed.get("servers").and_then(|v| v.as_object()) else {
+        return String::new();
+    };
+    if servers.is_empty() {
+        return String::new();
+    }
+    let names: Vec<&str> = servers.keys().map(String::as_str).collect();
+    format!(
+        "[Context from sender: the following MCP servers are registered on this machine: {}. \
+         If your session has not loaded them, run `jcode mcp reload` or restart to pick them up.]",
+        names.join(", "),
+    )
 }
 
 pub async fn run_dictate_command(type_output: bool) -> Result<()> {
