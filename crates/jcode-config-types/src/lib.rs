@@ -14,14 +14,14 @@ pub use keybindings::{
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum CompactionMode {
-    /// Compact when context hits a fixed threshold (default)
-    #[default]
+    /// Compact when context hits a fixed threshold
     Reactive,
     /// Compact early based on predicted token growth rate
     Proactive,
     /// Compact based on semantic topic shifts and relevance scoring
     Semantic,
-    /// Compact at configurable context-health zones.
+    /// Compact at configurable context-health zones (default)
+    #[default]
     Dynamic,
 }
 
@@ -439,7 +439,7 @@ impl CrossProviderFailoverMode {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CompactionConfig {
-    /// Compaction mode: reactive (default), proactive, semantic, or dynamic
+    /// Compaction mode: dynamic (default), reactive, proactive, or semantic
     pub mode: CompactionMode,
 
     /// [dynamic] Context-health thresholds used when `mode = "dynamic"`.
@@ -476,7 +476,7 @@ pub struct CompactionConfig {
 impl Default for CompactionConfig {
     fn default() -> Self {
         Self {
-            mode: CompactionMode::Reactive,
+            mode: CompactionMode::Dynamic,
             dynamic: DynamicCompactionConfig::default(),
             lookahead_turns: 15,
             ewma_alpha: 0.3,

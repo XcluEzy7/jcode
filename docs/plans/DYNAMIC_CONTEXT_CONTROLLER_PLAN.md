@@ -1,10 +1,12 @@
 # Plan: Built-in Dynamic Context Controller
 
-> Status: V1 implemented. Dynamic-zone scheduling, TUI controls, and bounded
-> canonical-history recall are live in this branch. Outbound projection,
-> deterministic tool-result pruning, and manual shake remain planned follow-up
-> work.
+> Status: V2 in progress. Dynamic mode is now the global default
+> (`CompactionMode::Dynamic`). Dynamic-zone scheduling, TUI controls, and
+> bounded canonical-history recall are live. Outbound projection,
+> deterministic tool-result pruning, and manual shake remain planned
+> follow-up work.
 >
+> Companion docs: [`DYNAMIC_CONTEXT.md`](../DYNAMIC_CONTEXT.md) (user-facing reference).
 > Companion research: [`.survey/dynamic-context-management/`](../../.survey/dynamic-context-management/).
 
 ## Planning horizon
@@ -21,7 +23,10 @@
 Build this into Jcode as a **Dynamic Context Controller** rather than embedding pi-vcc or asking the model to decide when to compact.
 
 1. **Default policy inside Dynamic mode:** `prepare = 40%`, `compact = 60%`, `rescue = 80%` of the effective context budget.
-2. **Initial shipped default:** retain Jcode's current `reactive` compaction mode. Dynamic mode is opt-in for the first release, but its default compact trigger is **60%**. Promote Dynamic to the global default only after real-session measurements show it helps without unacceptable cache, quality, or provider regressions.
+2. **Shipped default:** Dynamic mode is the global default
+   (`CompactionMode::Dynamic`). Its default compact trigger is **60%**.
+   Users can switch to `reactive`, `proactive`, or `semantic` via
+   `/compact mode <mode>` or `config.toml`.
 3. **Canonical session history remains immutable.** V1 reuses Jcode's existing
    summary projection and adds bounded recall of preserved non-private canonical
    evidence. Recovering tool output beyond Jcode's existing history cap requires

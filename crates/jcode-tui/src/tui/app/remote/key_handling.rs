@@ -2082,7 +2082,7 @@ async fn handle_remote_key_internal(
                     let mode = app
                         .remote_compaction_mode
                         .clone()
-                        .unwrap_or(crate::config::CompactionMode::Reactive);
+                        .unwrap_or(crate::config::CompactionMode::Dynamic);
                     app.push_display_message(DisplayMessage::system(format!(
                         "Compaction mode: {}\nAvailable: reactive, proactive, semantic, dynamic\nUse /compact mode <mode> to change it for this session.\nUse /context zones to view or edit Dynamic mode thresholds.",
                         mode.as_str()

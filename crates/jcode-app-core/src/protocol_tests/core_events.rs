@@ -193,7 +193,7 @@ fn test_history_event_decodes_without_compaction_mode_for_older_servers() -> Res
     assert_eq!(provider_model.as_deref(), Some("gpt-5.4"));
     assert_eq!(available_models, vec!["gpt-5.4"]);
     assert_eq!(connection_type.as_deref(), Some("websocket"));
-    assert_eq!(compaction_mode, crate::config::CompactionMode::Reactive);
+    assert_eq!(compaction_mode, crate::config::CompactionMode::Dynamic);
     assert!(!side_panel.has_pages());
     Ok(())
 }

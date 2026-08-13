@@ -528,7 +528,7 @@ fn test_history_event_decodes_without_compaction_mode_for_older_servers() -> Res
     assert_eq!(connection_type.as_deref(), Some("websocket"));
     assert_eq!(
         compaction_mode,
-        jcode_config_types::CompactionMode::Reactive
+        jcode_config_types::CompactionMode::Dynamic
     );
     assert!(!side_panel.has_pages());
     Ok(())
