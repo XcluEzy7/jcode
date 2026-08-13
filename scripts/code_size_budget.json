@@ -25,7 +25,7 @@
     "crates/jcode-base/src/auth/mod.rs": 1664,
     "crates/jcode-base/src/auth/oauth.rs": 1518,
     "crates/jcode-base/src/background.rs": 1465,
-    "crates/jcode-base/src/compaction.rs": 1832,
+    "crates/jcode-base/src/compaction.rs": 1833,
     "crates/jcode-base/src/gmail.rs": 1213,
     "crates/jcode-base/src/import.rs": 1495,
     "crates/jcode-base/src/memory.rs": 2065,
