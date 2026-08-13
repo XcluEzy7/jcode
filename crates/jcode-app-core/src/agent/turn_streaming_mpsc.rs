@@ -139,6 +139,9 @@ impl Agent {
                     messages_compacted: event.messages_compacted,
                     summary_chars: event.summary_chars,
                     active_messages: event.active_messages,
+                    zone_before: event.zone_before,
+                    zone_after: event.zone_after,
+                    action_kind: event.action_kind,
                 });
             }
 
@@ -283,6 +286,9 @@ impl Agent {
                                             messages_compacted: None,
                                             summary_chars: None,
                                             active_messages: None,
+                                            zone_before: None,
+                                            zone_after: None,
+                                            action_kind: None,
                                         });
                                         continue;
                                     }
@@ -452,6 +458,9 @@ impl Agent {
                                 messages_compacted: None,
                                 summary_chars: None,
                                 active_messages: None,
+                                zone_before: None,
+                                zone_after: None,
+                                action_kind: None,
                             });
                             break;
                         }
@@ -896,6 +905,9 @@ impl Agent {
                                 messages_compacted: None,
                                 summary_chars: None,
                                 active_messages: None,
+                                zone_before: None,
+                                zone_after: None,
+                                action_kind: None,
                             });
                             break;
                         }
@@ -1133,6 +1145,9 @@ impl Agent {
                     messages_compacted: Some(compacted_count),
                     summary_chars: None,
                     active_messages: None,
+                    zone_before: None,
+                    zone_after: None,
+                    action_kind: None,
                 });
             }
 

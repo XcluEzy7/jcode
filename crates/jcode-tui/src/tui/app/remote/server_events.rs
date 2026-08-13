@@ -2709,6 +2709,9 @@ pub(in crate::tui::app) fn handle_server_event(
             messages_compacted,
             summary_chars,
             active_messages,
+            zone_before,
+            zone_after,
+            action_kind,
         } => {
             app.handle_compaction_event(crate::compaction::CompactionEvent {
                 trigger,
@@ -2720,6 +2723,9 @@ pub(in crate::tui::app) fn handle_server_event(
                 messages_compacted,
                 summary_chars,
                 active_messages,
+                zone_before,
+                zone_after,
+                action_kind,
             });
             false
         }

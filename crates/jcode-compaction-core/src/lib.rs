@@ -105,6 +105,13 @@ pub struct CompactionEvent {
     pub messages_compacted: Option<usize>,
     pub summary_chars: Option<usize>,
     pub active_messages: Option<usize>,
+    /// Context-health zone before the action ran (Dynamic mode only).
+    pub zone_before: Option<String>,
+    /// Context-health zone after the action completed (Dynamic mode only).
+    pub zone_after: Option<String>,
+    /// Kind of compaction action: "background" for a background summary
+    /// applied, "hard_compact" for a synchronous emergency drop.
+    pub action_kind: Option<String>,
 }
 
 /// What happened when ensure_context_fits was called

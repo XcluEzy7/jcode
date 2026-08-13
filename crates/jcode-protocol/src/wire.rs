@@ -1020,6 +1020,15 @@ pub enum ServerEvent {
         /// Count of recent messages still kept verbatim after compaction
         #[serde(default, skip_serializing_if = "Option::is_none")]
         active_messages: Option<usize>,
+        /// Dynamic context-health zone before the action (Dynamic mode only)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        zone_before: Option<String>,
+        /// Dynamic context-health zone after the action (Dynamic mode only)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        zone_after: Option<String>,
+        /// Action kind: "background", "hard_compact", etc.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        action_kind: Option<String>,
     },
 
     /// Message/turn completed

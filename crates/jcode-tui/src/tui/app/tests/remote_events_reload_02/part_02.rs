@@ -283,6 +283,9 @@ fn test_handle_server_event_compaction_shows_completion_message_in_remote_mode()
             messages_compacted: Some(24),
             summary_chars: Some(987),
             active_messages: Some(10),
+            zone_before: None,
+            zone_after: None,
+            action_kind: None,
         },
         &mut remote,
     );

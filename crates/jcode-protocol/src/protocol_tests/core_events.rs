@@ -742,3 +742,81 @@ fn test_error_event_retry_after_back_compat_default() -> Result<()> {
     assert_eq!(retry_after_secs, None);
     Ok(())
 }
+
+#[test]
+fn test_compaction_event_zone_metadata_roundtrip() -> Result<()> {
+    let event = ServerEvent::Compaction {
+        trigger: "dynamic".to_string(),
+        pre_tokens: Some(120_000),
+        post_tokens: Some(35_000),
+        tokens_saved: Some(85_000),
+        duration_ms: Some(4_200),
+        messages_dropped: None,
+        messages_compacted: Some(48),
+        summary_chars: Some(3_500),
+        active_messages: Some(12),
+        zone_before: Some("rescue".to_string()),
+        zone_after: Some("healthy".to_string()),
+        action_kind: Some("background".to_string()),
+    };
+    let json = serde_json::to_string(&event)?;
+    let decoded = parse_event_json(&json)?;
+    let ServerEvent::Compaction {
+        zone_before,
+        zone_after,
+        action_kind,
+        pre_tokens,
+        ..
+    } = decoded
+    else {
+        return Err(anyhow!("wrong event type"));
+    };
+    assert_eq!(pre_tokens, Some(120_000));
+    assert_eq!(zone_before.as_deref(), Some("rescue"));
+    assert_eq!(zone_after.as_deref(), Some("healthy"));
+    assert_eq!(action_kind.as_deref(), Some("background"));
+    Ok(())
+}
+
+#[test]
+fn test_compaction_event_zone_metadata_back_compat() -> Result<()> {
+    // Payload emitted by an older server without the zone/action metadata.
+    let json = r#"{"type":"compaction","trigger":"reactive","pre_tokens":90000,"post_tokens":30000}"#;
+    let decoded = parse_event_json(json)?;
+    let ServerEvent::Compaction {
+        zone_before,
+        zone_after,
+        action_kind,
+        ..
+    } = decoded
+    else {
+        return Err(anyhow!("wrong event type"));
+    };
+    assert_eq!(zone_before, None);
+    assert_eq!(zone_after, None);
+    assert_eq!(action_kind, None);
+
+    // Serializing without the metadata must not emit the new keys.
+    let event = ServerEvent::Compaction {
+        trigger: "reactive".to_string(),
+        pre_tokens: Some(90_000),
+        post_tokens: Some(30_000),
+        tokens_saved: None,
+        duration_ms: None,
+        messages_dropped: None,
+        messages_compacted: None,
+        summary_chars: None,
+        active_messages: None,
+        zone_before: None,
+        zone_after: None,
+        action_kind: None,
+    };
+    let json = serde_json::to_string(&event)?;
+    assert!(
+        !json.contains("zone_before")
+            && !json.contains("zone_after")
+            && !json.contains("action_kind"),
+        "absent metadata must be skipped on the wire: {json}"
+    );
+    Ok(())
+}

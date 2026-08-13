@@ -286,6 +286,9 @@ fn compaction_server_event(event: crate::compaction::CompactionEvent) -> ServerE
         messages_compacted: event.messages_compacted,
         summary_chars: event.summary_chars,
         active_messages: event.active_messages,
+        zone_before: event.zone_before,
+        zone_after: event.zone_after,
+        action_kind: event.action_kind,
     }
 }
 
