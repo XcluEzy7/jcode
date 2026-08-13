@@ -103,6 +103,45 @@ fn test_timeline_to_replay_events() {
 }
 
 #[test]
+fn timeline_to_replay_events_preserves_published_rate_cost() {
+    let timeline = vec![TimelineEvent {
+        t: 0,
+        kind: TimelineEventKind::TokenUsage {
+            input: 1_000,
+            output: 500,
+            cache_read: Some(250),
+            cache_creation: Some(100),
+            published_rate_cost_micros: Some(7_654),
+        },
+    }];
+
+    let replay_events = timeline_to_replay_events(&timeline);
+    let token_event = replay_events
+        .iter()
+        .find_map(|(_, event)| match event {
+            ReplayEvent::Server(event @ ServerEvent::TokenUsage { .. }) => Some(event),
+            _ => None,
+        })
+        .expect("token usage should become a replay server event");
+    let ServerEvent::TokenUsage {
+        input,
+        output,
+        cache_read_input,
+        cache_creation_input,
+        published_rate_cost_micros,
+    } = token_event
+    else {
+        unreachable!("filtered to token usage events")
+    };
+
+    assert_eq!(*input, 1_000);
+    assert_eq!(*output, 500);
+    assert_eq!(*cache_read_input, Some(250));
+    assert_eq!(*cache_creation_input, Some(100));
+    assert_eq!(*published_rate_cost_micros, Some(7_654));
+}
+
+#[test]
 fn test_timeline_to_replay_events_caps_initial_idle() {
     let events = vec![
         TimelineEvent {

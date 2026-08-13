@@ -1600,6 +1600,7 @@ fn test_remote_anthropic_api_key_accrues_cost_from_token_usage() {
             output: 2_000,
             cache_read_input: Some(40_000),
             cache_creation_input: Some(100_000),
+published_rate_cost_micros: None,
         },
         &mut remote,
     );
@@ -1628,11 +1629,94 @@ fn test_remote_anthropic_api_key_accrues_cost_from_token_usage() {
             output: 2_000,
             cache_read_input: Some(40_000),
             cache_creation_input: Some(100_000),
+published_rate_cost_micros: None,
         },
         &mut remote,
     );
     assert_eq!(oauth_app.cost.total_cost, 0.0);
     assert_eq!(oauth_app.token_accounting.total_input_tokens, 1_000);
+}
+
+#[test]
+fn test_remote_synthetic_uses_server_published_cost_without_client_repricing() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    let mut remote = crate::tui::backend::RemoteConnection::dummy();
+    let mut app = create_test_app();
+    app.is_remote = true;
+    app.remote_provider_name = Some("Synthetic".to_string());
+    app.remote_provider_model = Some("syn:small:text".to_string());
+    app.remote_resolved_credential = Some(jcode_provider_core::ResolvedCredential::ApiKey);
+
+    app.handle_server_event(
+        crate::protocol::ServerEvent::TokenUsage {
+            input: 1_000,
+            output: 1_000,
+            cache_read_input: None,
+            cache_creation_input: None,
+            published_rate_cost_micros: Some(7_654),
+        },
+        &mut remote,
+    );
+
+    assert!(
+        (app.cost.total_cost - 0.007_654).abs() < f32::EPSILON,
+        "server-issued first-party cost must win over client-side rates, got ${:.6}",
+        app.cost.total_cost
+    );
+    assert_eq!(app.token_accounting.total_input_tokens, 1_000);
+    assert_eq!(app.token_accounting.total_output_tokens, 1_000);
+
+    // Later usage snapshots describe the same API call. A second total must
+    // never accrue an additional server-issued cost.
+    app.handle_server_event(
+        crate::protocol::ServerEvent::TokenUsage {
+            input: 1_000,
+            output: 1_000,
+            cache_read_input: None,
+            cache_creation_input: None,
+            published_rate_cost_micros: Some(999_999),
+        },
+        &mut remote,
+    );
+    assert!((app.cost.total_cost - 0.007_654).abs() < f32::EPSILON);
+}
+
+#[test]
+fn test_replay_published_cost_updates_display_without_recording_new_spend() {
+    with_temp_jcode_home(|| {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+        let mut remote = crate::tui::backend::RemoteConnection::dummy();
+        let mut app = create_test_app();
+        app.is_replay = true;
+        app.is_remote = true;
+        app.remote_provider_name = Some("Synthetic".to_string());
+        app.remote_provider_model = Some("syn:small:text".to_string());
+        app.remote_resolved_credential = Some(jcode_provider_core::ResolvedCredential::ApiKey);
+        let ledger_path = crate::storage::jcode_dir()
+            .expect("test JCODE_HOME")
+            .join("provider_activity.json");
+        let before = std::fs::read(&ledger_path).ok();
+
+        app.handle_server_event(
+            crate::protocol::ServerEvent::TokenUsage {
+                input: 1_000,
+                output: 1_000,
+                cache_read_input: None,
+                cache_creation_input: None,
+                published_rate_cost_micros: Some(7_654),
+            },
+            &mut remote,
+        );
+
+        assert!((app.cost.total_cost - 0.007_654).abs() < f32::EPSILON);
+        assert_eq!(
+            std::fs::read(&ledger_path).ok(),
+            before,
+            "replaying historical cost must not write new provider spend"
+        );
+    });
 }
 
 #[test]
@@ -1657,6 +1741,8 @@ fn test_resumed_session_seeds_cost_from_history_token_totals() {
         cache_reported_input_tokens: 1_000,
         cache_read_input_tokens: 40_000,
         cache_creation_input_tokens: 100_000,
+        messages_with_published_rate_cost: 0,
+        published_rate_cost_micros: 0,
     };
     app.seed_cost_from_history_totals(&totals);
 
@@ -1684,6 +1770,34 @@ fn test_resumed_session_seeds_cost_from_history_token_totals() {
     oauth_app.remote_resolved_credential = Some(jcode_provider_core::ResolvedCredential::Oauth);
     oauth_app.seed_cost_from_history_totals(&totals);
     assert_eq!(oauth_app.cost.total_cost, 0.0);
+}
+
+#[test]
+fn test_resumed_synthetic_session_uses_only_persisted_historical_rate_cost() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+
+    let mut app = create_test_app();
+    app.is_remote = true;
+    app.remote_provider_name = Some("Synthetic".to_string());
+    app.remote_provider_model = Some("syn:small:text".to_string());
+    app.remote_resolved_credential = Some(jcode_provider_core::ResolvedCredential::ApiKey);
+    let totals = crate::protocol::TokenUsageTotals {
+        messages_with_token_usage: 2,
+        input_tokens: 1_000_000,
+        output_tokens: 1_000_000,
+        cache_reported_input_tokens: 0,
+        cache_read_input_tokens: 0,
+        cache_creation_input_tokens: 0,
+        messages_with_published_rate_cost: 1,
+        published_rate_cost_micros: 7_654,
+    };
+
+    app.seed_cost_from_history_totals(&totals);
+
+    // Older Synthetic calls without a persisted rate must remain unknown rather
+    // than being repriced from today's catalog or generic fallback rates.
+    assert!((app.cost.total_cost - 0.007_654).abs() < f32::EPSILON);
 }
 
 #[test]
@@ -1721,6 +1835,7 @@ fn test_remote_fast_mode_tier_bills_premium_rates_and_reprices_on_toggle() {
             output: 1_000,
             cache_read_input: None,
             cache_creation_input: None,
+published_rate_cost_micros: None,
         },
         &mut remote,
     );
@@ -1739,6 +1854,7 @@ fn test_remote_fast_mode_tier_bills_premium_rates_and_reprices_on_toggle() {
             output: 1_000,
             cache_read_input: None,
             cache_creation_input: None,
+published_rate_cost_micros: None,
         },
         &mut remote,
     );
@@ -1758,6 +1874,7 @@ fn test_remote_fast_mode_tier_bills_premium_rates_and_reprices_on_toggle() {
             output: 1_000,
             cache_read_input: None,
             cache_creation_input: None,
+published_rate_cost_micros: None,
         },
         &mut remote,
     );

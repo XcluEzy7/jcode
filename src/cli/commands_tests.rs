@@ -1,6 +1,7 @@
 use super::*;
 use crate::auth::{AuthState, AuthStatus, ProviderAuth};
 use crate::message::{Message, StreamEvent, ToolDefinition};
+use crate::protocol::ServerEvent;
 use crate::provider::ModelRoute;
 use crate::provider::{EventStream, Provider};
 use crate::todo::ConfidenceState;
@@ -1299,4 +1300,32 @@ async fn restore_agent_session_if_requested_restores_resumed_session() {
         .expect("restore session");
 
     assert_eq!(resumed.session_id(), original_session_id);
+}
+
+#[test]
+fn ndjson_token_usage_includes_server_published_rate_cost() -> Result<()> {
+    let mut output = Vec::new();
+    let mut state = NdjsonRunState::default();
+
+    emit_ndjson_event(
+        &mut output,
+        &mut state,
+        ServerEvent::TokenUsage {
+            input: 1_000,
+            output: 500,
+            cache_read_input: Some(250),
+            cache_creation_input: Some(100),
+            published_rate_cost_micros: Some(7_654),
+        },
+    )?;
+
+    let event: serde_json::Value = serde_json::from_slice(&output)?;
+    assert_eq!(event["type"], "tokens");
+    assert_eq!(event["published_rate_cost_micros"], 7_654);
+    assert_eq!(
+        state.usage.published_rate_cost_micros,
+        Some(7_654),
+        "the final command report must retain the same authoritative cost"
+    );
+    Ok(())
 }

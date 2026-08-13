@@ -1035,12 +1035,16 @@ impl JcodeClient {
                     input,
                     output,
                     cache_read_input,
+                    cache_creation_input,
+                    published_rate_cost_micros,
                     ..
                 } => {
                     result.usage = Some(Usage {
                         input,
                         output,
                         cache_read_input,
+                        cache_creation_input,
+                        published_rate_cost_micros,
                     })
                 }
                 ApiEvent::PermissionRequest { request_id, .. } if options.auto_approve => {
@@ -1138,6 +1142,11 @@ pub struct Usage {
     pub input: u64,
     pub output: u64,
     pub cache_read_input: Option<u64>,
+    pub cache_creation_input: Option<u64>,
+    /// Server-calculated cost from a provider-published rate card, in integer
+    /// micro-dollars. It is absent when the upstream did not expose a usable
+    /// first-party price.
+    pub published_rate_cost_micros: Option<u64>,
 }
 
 fn discover_global_sessions(

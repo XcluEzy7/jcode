@@ -985,21 +985,36 @@ impl Agent {
                 || usage_cache_read.is_some()
                 || usage_cache_creation.is_some()
             {
+                let input = usage_input.unwrap_or(0);
+                let output = usage_output.unwrap_or(0);
+                let published_rate_cost_micros = self.published_rate_cost_for_usage(
+                    input,
+                    output,
+                    usage_cache_read.unwrap_or(0),
+                    usage_cache_creation.unwrap_or(0),
+                );
                 let _ = event_tx.send(ServerEvent::TokenUsage {
-                    input: usage_input.unwrap_or(0),
-                    output: usage_output.unwrap_or(0),
+                    input,
+                    output,
                     cache_read_input: usage_cache_read,
                     cache_creation_input: usage_cache_creation,
+                    published_rate_cost_micros,
                 });
-            }
 
-            // Store usage for debug queries
-            self.last_usage = TokenUsage {
-                input_tokens: usage_input.unwrap_or(0),
-                output_tokens: usage_output.unwrap_or(0),
-                cache_read_input_tokens: usage_cache_read,
-                cache_creation_input_tokens: usage_cache_creation,
-            };
+                // Store usage for debug queries and persistence below. Keeping
+                // the server-calculated value with the terminal token report
+                // prevents remote clients from re-pricing Synthetic with a
+                // potentially stale local catalog.
+                self.last_usage = TokenUsage {
+                    input_tokens: input,
+                    output_tokens: output,
+                    cache_read_input_tokens: usage_cache_read,
+                    cache_creation_input_tokens: usage_cache_creation,
+                    published_rate_cost_micros,
+                };
+            } else {
+                self.last_usage = TokenUsage::default();
+            }
 
             // Detect a transparent mid-request model switch (e.g. Anthropic's
             // retired `claude-fable-5` falling back to `claude-opus-4-8`). The
@@ -1089,6 +1104,7 @@ impl Agent {
                     output_tokens: self.last_usage.output_tokens,
                     cache_read_input_tokens: self.last_usage.cache_read_input_tokens,
                     cache_creation_input_tokens: self.last_usage.cache_creation_input_tokens,
+                    published_rate_cost_micros: self.last_usage.published_rate_cost_micros,
                 });
                 let message_id =
                     self.add_message_ext(Role::Assistant, content_blocks, None, token_usage);

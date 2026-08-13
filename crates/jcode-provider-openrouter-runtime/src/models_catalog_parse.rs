@@ -96,7 +96,15 @@ pub(crate) fn value_as_u64(value: &Value) -> Option<u64> {
 
 pub(crate) fn value_as_pricing_string(value: &Value) -> Option<String> {
     match value {
-        Value::String(text) => Some(text.clone()),
+        // Synthetic's first-party `/models` catalog prefixes its per-token
+        // dollar values with `$`. Normalize that transport detail at the
+        // boundary so every downstream pricing consumer receives a numeric
+        // per-token string, just like OpenRouter-compatible catalogs do.
+        Value::String(text) => {
+            let text = text.trim();
+            let text = text.strip_prefix('$').unwrap_or(text).trim();
+            (!text.is_empty()).then(|| text.to_string())
+        }
         Value::Number(number) => Some(number.to_string()),
         _ => None,
     }
@@ -118,10 +126,12 @@ pub(crate) fn parse_model_pricing(value: Option<&Value>) -> ModelPricing {
             .and_then(value_as_pricing_string),
         input_cache_read: object
             .get("input_cache_read")
+            .or_else(|| object.get("input_cache_reads"))
             .or_else(|| object.get("cached_input"))
             .and_then(value_as_pricing_string),
         input_cache_write: object
             .get("input_cache_write")
+            .or_else(|| object.get("input_cache_writes"))
             .and_then(value_as_pricing_string),
     }
 }
@@ -135,7 +145,16 @@ mod tests {
         let models = parse_openai_compatible_models_response(
             r#"{
                 "data": [
-                    {"id":"syn:large:text","created":1750000000},
+                    {
+                        "id":"syn:large:text",
+                        "created":1750000000,
+                        "pricing": {
+                            "prompt":"$0.000001",
+                            "completion":"$0.000003",
+                            "input_cache_reads":"$0.00000016",
+                            "input_cache_writes":"0"
+                        }
+                    },
                     {"id":"hf:nomic-ai/nomic-embed-text-v1.5","owned_by":"Fireworks"}
                 ]
             }"#,
@@ -149,5 +168,17 @@ mod tests {
                 .iter()
                 .any(|model| model.id == "hf:nomic-ai/nomic-embed-text-v1.5")
         );
+
+        let synthetic = models
+            .iter()
+            .find(|model| model.id == "syn:large:text")
+            .expect("Synthetic model should be present");
+        assert_eq!(synthetic.pricing.prompt.as_deref(), Some("0.000001"));
+        assert_eq!(synthetic.pricing.completion.as_deref(), Some("0.000003"));
+        assert_eq!(
+            synthetic.pricing.input_cache_read.as_deref(),
+            Some("0.00000016")
+        );
+        assert_eq!(synthetic.pricing.input_cache_write.as_deref(), Some("0"));
     }
 }

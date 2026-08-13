@@ -1207,6 +1207,8 @@ pub enum RouteCostSource {
     PublicApiPricing,
     PublicPlanPricing,
     RuntimePlan,
+    /// A model catalog served directly by the provider being used.
+    FirstPartyModelCatalog,
     OpenRouterEndpoint,
     OpenRouterCatalog,
     /// Live models.dev pricing catalog (https://models.dev/api.json).
@@ -1224,6 +1226,18 @@ pub enum RouteCostConfidence {
     Unknown,
 }
 
+/// How a provider's usage response relates cache-token counters to its input
+/// counter. The distinction is necessary for exact published-rate accounting:
+/// OpenAI-compatible `prompt_tokens_details` values break down `input_tokens`,
+/// while Anthropic-style cache counters are additional billable blocks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CacheTokenAccounting {
+    /// Cache read/write counts are disjoint parts of `input_tokens`.
+    BreakdownOfInput,
+    /// Cache read/write counts are additional to `input_tokens`.
+    SeparateFromInput,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RouteCheapnessEstimate {
     pub billing_kind: RouteBillingKind,
@@ -1237,6 +1251,8 @@ pub struct RouteCheapnessEstimate {
     pub output_price_per_mtok_micros: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_read_price_per_mtok_micros: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write_price_per_mtok_micros: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub included_requests_per_month: Option<u64>,
     pub reference_input_tokens: u64,
@@ -1264,6 +1280,7 @@ impl RouteCheapnessEstimate {
             input_price_per_mtok_micros: Some(input_price_per_mtok_micros),
             output_price_per_mtok_micros: Some(output_price_per_mtok_micros),
             cache_read_price_per_mtok_micros,
+            cache_write_price_per_mtok_micros: None,
             included_requests_per_month: None,
             reference_input_tokens: CHEAPNESS_REFERENCE_INPUT_TOKENS,
             reference_output_tokens: CHEAPNESS_REFERENCE_OUTPUT_TOKENS,
@@ -1290,6 +1307,7 @@ impl RouteCheapnessEstimate {
             input_price_per_mtok_micros: None,
             output_price_per_mtok_micros: None,
             cache_read_price_per_mtok_micros: None,
+            cache_write_price_per_mtok_micros: None,
             included_requests_per_month,
             reference_input_tokens: CHEAPNESS_REFERENCE_INPUT_TOKENS,
             reference_output_tokens: CHEAPNESS_REFERENCE_OUTPUT_TOKENS,
@@ -1315,12 +1333,77 @@ impl RouteCheapnessEstimate {
             input_price_per_mtok_micros: None,
             output_price_per_mtok_micros: None,
             cache_read_price_per_mtok_micros: None,
+            cache_write_price_per_mtok_micros: None,
             included_requests_per_month,
             reference_input_tokens: CHEAPNESS_REFERENCE_INPUT_TOKENS,
             reference_output_tokens: CHEAPNESS_REFERENCE_OUTPUT_TOKENS,
             estimated_reference_cost_micros,
             note: note.into(),
         }
+    }
+
+    /// Attach a published cache-write rate to an otherwise metered estimate.
+    pub fn with_cache_write_price_per_mtok_micros(mut self, price: Option<u64>) -> Self {
+        self.cache_write_price_per_mtok_micros = price;
+        self
+    }
+
+    /// Calculate a published-rate token cost in integer micro-dollars.
+    ///
+    /// If a provider reports cache creation but does not publish a cache-write
+    /// rate, the cost is deliberately unknown instead of guessed. For a
+    /// [`CacheTokenAccounting::BreakdownOfInput`] response, malformed counts
+    /// that exceed `input_tokens` are likewise unknown rather than silently
+    /// double-counted.
+    pub fn token_usage_cost_micros(
+        &self,
+        input_tokens: u64,
+        output_tokens: u64,
+        cache_read_input_tokens: u64,
+        cache_creation_input_tokens: u64,
+        cache_accounting: CacheTokenAccounting,
+    ) -> Option<u64> {
+        if self.billing_kind != RouteBillingKind::Metered {
+            return None;
+        }
+
+        let input_price = self.input_price_per_mtok_micros?;
+        let output_price = self.output_price_per_mtok_micros?;
+        let cache_read_price = self.cache_read_price_per_mtok_micros.unwrap_or(input_price);
+        let cache_write_price = if cache_creation_input_tokens > 0 {
+            Some(self.cache_write_price_per_mtok_micros?)
+        } else {
+            None
+        };
+        let (fresh_input_tokens, cache_read_tokens, cache_write_tokens) = match cache_accounting {
+            CacheTokenAccounting::SeparateFromInput => (
+                input_tokens,
+                cache_read_input_tokens,
+                cache_creation_input_tokens,
+            ),
+            CacheTokenAccounting::BreakdownOfInput => {
+                let cache_tokens =
+                    cache_read_input_tokens.checked_add(cache_creation_input_tokens)?;
+                let fresh_input_tokens = input_tokens.checked_sub(cache_tokens)?;
+                (
+                    fresh_input_tokens,
+                    cache_read_input_tokens,
+                    cache_creation_input_tokens,
+                )
+            }
+        };
+
+        let mut numerator = u128::from(fresh_input_tokens) * u128::from(input_price)
+            + u128::from(output_tokens) * u128::from(output_price)
+            + u128::from(cache_read_tokens) * u128::from(cache_read_price);
+        if cache_write_tokens > 0 {
+            numerator = numerator.saturating_add(
+                u128::from(cache_write_tokens) * u128::from(cache_write_price.unwrap_or(0)),
+            );
+        }
+
+        let micros = numerator.saturating_add(500_000) / 1_000_000;
+        Some(u64::try_from(micros).unwrap_or(u64::MAX))
     }
 }
 
@@ -1347,6 +1430,96 @@ mod tests {
             None,
         );
         assert_eq!(estimate.estimated_reference_cost_micros, Some(90_000));
+    }
+
+    #[test]
+    fn metered_usage_cost_uses_published_rates_for_separate_cache_accounting() {
+        let estimate = RouteCheapnessEstimate::metered(
+            RouteCostSource::FirstPartyModelCatalog,
+            RouteCostConfidence::Exact,
+            1_000_000,
+            3_000_000,
+            Some(160_000),
+            None,
+        )
+        .with_cache_write_price_per_mtok_micros(Some(0));
+
+        assert_eq!(
+            estimate.token_usage_cost_micros(
+                1_000_000,
+                500_000,
+                250_000,
+                10_000,
+                CacheTokenAccounting::SeparateFromInput,
+            ),
+            Some(2_540_000)
+        );
+    }
+
+    #[test]
+    fn metered_usage_cost_is_unknown_when_separate_cache_writes_lack_a_rate() {
+        let estimate = RouteCheapnessEstimate::metered(
+            RouteCostSource::FirstPartyModelCatalog,
+            RouteCostConfidence::Exact,
+            1_000_000,
+            3_000_000,
+            Some(160_000),
+            None,
+        );
+
+        assert_eq!(
+            estimate
+                .token_usage_cost_micros(10, 10, 0, 1, CacheTokenAccounting::SeparateFromInput,),
+            None
+        );
+    }
+
+    #[test]
+    fn metered_usage_cost_prices_cache_breakdowns_without_double_counting_input() {
+        let estimate = RouteCheapnessEstimate::metered(
+            RouteCostSource::FirstPartyModelCatalog,
+            RouteCostConfidence::Exact,
+            1_000_000,
+            3_000_000,
+            Some(160_000),
+            None,
+        )
+        .with_cache_write_price_per_mtok_micros(Some(0));
+
+        assert_eq!(
+            estimate.token_usage_cost_micros(
+                1_000_000,
+                500_000,
+                250_000,
+                10_000,
+                CacheTokenAccounting::BreakdownOfInput,
+            ),
+            Some(2_280_000)
+        );
+    }
+
+    #[test]
+    fn metered_usage_cost_rejects_impossible_cache_breakdowns() {
+        let estimate = RouteCheapnessEstimate::metered(
+            RouteCostSource::FirstPartyModelCatalog,
+            RouteCostConfidence::Exact,
+            1_000_000,
+            3_000_000,
+            Some(160_000),
+            None,
+        )
+        .with_cache_write_price_per_mtok_micros(Some(0));
+
+        assert_eq!(
+            estimate.token_usage_cost_micros(
+                1_000,
+                500,
+                900,
+                200,
+                CacheTokenAccounting::BreakdownOfInput,
+            ),
+            None
+        );
     }
 
     #[test]

@@ -744,12 +744,22 @@ impl Agent {
                 io::stdout().flush()?;
             }
 
-            // Store usage for debug queries
+            // Store usage for debug queries. Synthetic's terminal token report
+            // is priced from its first-party model catalog only, so unknown
+            // catalog data cannot turn into a generic fallback estimate.
+            let input = usage_input.unwrap_or(0);
+            let output = usage_output.unwrap_or(0);
             self.last_usage = TokenUsage {
-                input_tokens: usage_input.unwrap_or(0),
-                output_tokens: usage_output.unwrap_or(0),
+                input_tokens: input,
+                output_tokens: output,
                 cache_read_input_tokens: usage_cache_read,
                 cache_creation_input_tokens: usage_cache_creation,
+                published_rate_cost_micros: self.published_rate_cost_for_usage(
+                    input,
+                    output,
+                    usage_cache_read.unwrap_or(0),
+                    usage_cache_creation.unwrap_or(0),
+                ),
             };
 
             self.recover_text_wrapped_tool_call(&mut text_content, &mut tool_calls);
@@ -793,6 +803,7 @@ impl Agent {
                     output_tokens: self.last_usage.output_tokens,
                     cache_read_input_tokens: self.last_usage.cache_read_input_tokens,
                     cache_creation_input_tokens: self.last_usage.cache_creation_input_tokens,
+                    published_rate_cost_micros: self.last_usage.published_rate_cost_micros,
                 });
                 let message_id =
                     self.add_message_ext(Role::Assistant, content_blocks, None, token_usage);

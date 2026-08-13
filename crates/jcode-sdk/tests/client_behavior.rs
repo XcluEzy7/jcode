@@ -490,6 +490,8 @@ fn run_collects_one_turn() {
                     input: 10,
                     output: 5,
                     cache_read_input: Some(2),
+                    cache_creation_input: Some(1),
+                    published_rate_cost_micros: Some(7_654),
                 },
                 writer,
             );
@@ -504,7 +506,10 @@ fn run_collects_one_turn() {
     assert_eq!(turn.reasoning, "thinking");
     assert_eq!(turn.tool_calls.len(), 1);
     assert_eq!(turn.tool_calls[0].name, "bash");
-    assert_eq!(turn.usage.expect("usage").input, 10);
+    let usage = turn.usage.expect("usage");
+    assert_eq!(usage.input, 10);
+    assert_eq!(usage.cache_creation_input, Some(1));
+    assert_eq!(usage.published_rate_cost_micros, Some(7_654));
 }
 
 /// An error mid-turn fails `run` rather than hanging: the harness sends `error`

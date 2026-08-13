@@ -819,6 +819,11 @@ pub enum ServerEvent {
         cache_read_input: Option<u64>,
         #[serde(skip_serializing_if = "Option::is_none")]
         cache_creation_input: Option<u64>,
+        /// Cost calculated by the server from the provider's published model
+        /// catalog at request completion, in integer micro-dollars. Optional
+        /// for old servers and providers that do not expose authoritative rates.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        published_rate_cost_micros: Option<u64>,
     },
 
     /// Prompt-shape signature for the API request that will later report token

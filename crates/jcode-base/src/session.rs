@@ -1200,6 +1200,13 @@ request in this new forked session, using the inherited conversation only as con
             totals.cache_creation_input_tokens = totals
                 .cache_creation_input_tokens
                 .saturating_add(usage.cache_creation_input_tokens.unwrap_or(0));
+            if let Some(cost_micros) = usage.published_rate_cost_micros {
+                totals.messages_with_published_rate_cost =
+                    totals.messages_with_published_rate_cost.saturating_add(1);
+                totals.published_rate_cost_micros = totals
+                    .published_rate_cost_micros
+                    .saturating_add(cost_micros);
+            }
         }
         totals
     }

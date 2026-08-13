@@ -1,6 +1,50 @@
 use super::*;
 
 impl Agent {
+    /// Return a per-call cost only when Synthetic's own model catalog supplied
+    /// every rate needed to calculate it. The chat-completions API reports
+    /// tokens, not an invoice amount, so this freezes the multiplication of the
+    /// terminal usage report and the first-party `/models` prices on the server.
+    ///
+    /// Deliberately do not fall back to models.dev or generic prices here. A
+    /// missing Synthetic catalog entry must remain unknown rather than create a
+    /// misleading spend value that remote clients would later persist.
+    pub(crate) fn published_rate_cost_for_usage(
+        &self,
+        input_tokens: u64,
+        output_tokens: u64,
+        cache_read_input_tokens: u64,
+        cache_creation_input_tokens: u64,
+    ) -> Option<u64> {
+        let source_key = crate::provider_activity::source_key_for_provider_label(
+            &self.provider.display_name(),
+            None,
+        );
+        if source_key != "openai-compatible:synthetic" {
+            return None;
+        }
+
+        let pricing = crate::provider::pricing::metered_pricing_for_source(
+            &source_key,
+            &self.provider.model(),
+        )?;
+        if pricing.source != jcode_provider_core::RouteCostSource::FirstPartyModelCatalog {
+            return None;
+        }
+
+        // Synthetic's endpoint is OpenAI-compatible. When terminal usage includes
+        // cache fields, treat them as a breakdown of `prompt_tokens`, not
+        // additional billable input blocks. Keep that transport contract explicit
+        // instead of inferring it from the relative token counts of one response.
+        pricing.token_usage_cost_micros(
+            input_tokens,
+            output_tokens,
+            cache_read_input_tokens,
+            cache_creation_input_tokens,
+            jcode_provider_core::CacheTokenAccounting::BreakdownOfInput,
+        )
+    }
+
     pub fn set_premium_mode(&self, mode: crate::provider::copilot::PremiumMode) {
         self.provider.set_premium_mode(mode);
     }

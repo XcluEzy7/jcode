@@ -737,6 +737,7 @@ fn remote_token_usage_records_cache_stats_before_done_and_dedupes_snapshots() {
             output: 153,
             cache_read_input: Some(0),
             cache_creation_input: None,
+            published_rate_cost_micros: None,
         },
         &mut remote,
     );
@@ -760,6 +761,7 @@ fn remote_token_usage_records_cache_stats_before_done_and_dedupes_snapshots() {
             output: 153,
             cache_read_input: Some(0),
             cache_creation_input: None,
+            published_rate_cost_micros: None,
         },
         &mut remote,
     );
@@ -801,6 +803,8 @@ fn cache_stats_uses_remote_history_token_usage_totals() {
         cache_reported_input_tokens: 1_000_000,
         cache_read_input_tokens: 600_000,
         cache_creation_input_tokens: 50_000,
+        messages_with_published_rate_cost: 0,
+        published_rate_cost_micros: 0,
     });
 
     assert!(super::state_ui::handle_info_command(

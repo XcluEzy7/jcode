@@ -39,6 +39,38 @@ pub fn standard_catalog_lists_model(model_id: &str) -> Option<bool> {
     Some(cache.models.iter().any(|model| model.id == model_id))
 }
 
+/// Return the published pricing for a model from its own OpenAI-compatible
+/// provider catalog. The cache must be fresh and tied to the profile's current
+/// API base so a renamed or reconfigured endpoint cannot donate stale prices.
+pub fn compatible_profile_model_pricing(profile_id: &str, model_id: &str) -> Option<ModelPricing> {
+    let profile = openai_compatible_profiles()
+        .iter()
+        .copied()
+        .find(|profile| profile.id.eq_ignore_ascii_case(profile_id))?;
+    let resolved = resolve_openai_compatible_profile(profile);
+    let expected_api_base = normalize_api_base(&resolved.api_base)?;
+    let cache = jcode_provider_openrouter::load_disk_cache_entry_for_namespace(&resolved.id)?;
+    let now = jcode_provider_openrouter::current_unix_secs()?;
+    if cache.cached_at > now
+        || now - cache.cached_at >= super::OPENAI_COMPATIBLE_PROFILE_CATALOG_SOFT_REFRESH_SECS
+    {
+        return None;
+    }
+    let source_api_base = cache
+        .source_api_base
+        .as_deref()
+        .and_then(normalize_api_base)?;
+    if source_api_base != expected_api_base {
+        return None;
+    }
+
+    cache
+        .models
+        .into_iter()
+        .find(|model| model.id == model_id)
+        .map(|model| model.pricing)
+}
+
 /// Schedule a background catalog refresh for a direct OpenAI-compatible
 /// profile through the composition-root hook (implemented by the runtime
 /// crate). Kept at its historical path for callers.

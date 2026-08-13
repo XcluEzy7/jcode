@@ -168,6 +168,10 @@ pub struct TokenUsage {
     pub output_tokens: u64,
     pub cache_read_input_tokens: Option<u64>,
     pub cache_creation_input_tokens: Option<u64>,
+    /// Cost from the provider's first-party published model pricing, fixed at
+    /// request completion so remote clients and restored history do not
+    /// independently estimate or re-price the call.
+    pub published_rate_cost_micros: Option<u64>,
 }
 
 #[derive(Debug, Clone)]

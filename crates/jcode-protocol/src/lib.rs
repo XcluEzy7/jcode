@@ -76,6 +76,16 @@ pub struct TokenUsageTotals {
     pub cache_reported_input_tokens: u64,
     pub cache_read_input_tokens: u64,
     pub cache_creation_input_tokens: u64,
+    /// Number of stored messages that carried an authoritative published-rate
+    /// cost at completion time. Kept separately because legacy sessions have
+    /// token totals but no safe cost to reconstruct.
+    #[serde(default)]
+    pub messages_with_published_rate_cost: usize,
+    /// Sum of the persisted, upstream-published-rate per-call costs in integer
+    /// micro-dollars. This is intentionally not a re-price of historical token
+    /// totals with today's catalog.
+    #[serde(default)]
+    pub published_rate_cost_micros: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]

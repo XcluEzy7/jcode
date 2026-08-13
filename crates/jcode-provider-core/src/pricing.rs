@@ -1,14 +1,35 @@
 use crate::{RouteCheapnessEstimate, RouteCostConfidence, RouteCostSource};
 
+/// Catalog prices are denominated in dollars per token. A one-dollar token is
+/// already far beyond any plausible LLM rate, while keeping this ceiling high
+/// enough that a legitimate published price remains representable. Rejecting
+/// larger values prevents a corrupt catalog cache from becoming absurd spend
+/// telemetry.
+const MAX_PUBLISHED_USD_PER_TOKEN: f64 = 1.0;
+const MICROS_PER_MTOKEN_PER_USD_PER_TOKEN: f64 = 1_000_000_000_000.0;
+
 fn usd_to_micros(usd: f64) -> u64 {
     (usd * 1_000_000.0).round() as u64
 }
 
 fn usd_per_token_str_to_micros_per_mtok(raw: &str) -> Option<u64> {
-    raw.trim()
+    let usd_per_token = raw
+        .trim()
+        .strip_prefix('$')
+        .unwrap_or(raw.trim())
+        .trim()
         .parse::<f64>()
-        .ok()
-        .map(|usd_per_token| (usd_per_token * 1_000_000_000_000.0).round() as u64)
+        .ok()?;
+    if !usd_per_token.is_finite()
+        || usd_per_token.is_sign_negative()
+        || usd_per_token > MAX_PUBLISHED_USD_PER_TOKEN
+    {
+        return None;
+    }
+
+    let micros_per_mtok = (usd_per_token * MICROS_PER_MTOKEN_PER_USD_PER_TOKEN).round();
+    (micros_per_mtok.is_finite() && micros_per_mtok <= u64::MAX as f64)
+        .then_some(micros_per_mtok as u64)
 }
 
 /// True when an Anthropic service tier value means fast mode. The Anthropic
@@ -275,6 +296,7 @@ pub fn openrouter_pricing_from_token_prices(
     prompt: Option<&str>,
     completion: Option<&str>,
     input_cache_read: Option<&str>,
+    input_cache_write: Option<&str>,
     source: RouteCostSource,
     confidence: RouteCostConfidence,
     note: Option<String>,
@@ -282,9 +304,11 @@ pub fn openrouter_pricing_from_token_prices(
     let input = prompt.and_then(usd_per_token_str_to_micros_per_mtok)?;
     let output = completion.and_then(usd_per_token_str_to_micros_per_mtok)?;
     let cache = input_cache_read.and_then(usd_per_token_str_to_micros_per_mtok);
-    Some(RouteCheapnessEstimate::metered(
-        source, confidence, input, output, cache, note,
-    ))
+    let cache_write = input_cache_write.and_then(usd_per_token_str_to_micros_per_mtok);
+    Some(
+        RouteCheapnessEstimate::metered(source, confidence, input, output, cache, note)
+            .with_cache_write_price_per_mtok_micros(cache_write),
+    )
 }
 
 #[cfg(test)]
@@ -334,9 +358,10 @@ mod tests {
     #[test]
     fn openrouter_token_pricing_parses_token_prices() {
         let estimate = openrouter_pricing_from_token_prices(
-            Some("0.0000025"),
-            Some("0.000015"),
-            Some("0.00000025"),
+            Some("$0.0000025"),
+            Some("$0.000015"),
+            Some("$0.00000025"),
+            Some("$0.000003125"),
             RouteCostSource::OpenRouterCatalog,
             RouteCostConfidence::Medium,
             Some("test".to_string()),
@@ -346,6 +371,26 @@ mod tests {
         assert_eq!(estimate.input_price_per_mtok_micros, Some(2_500_000));
         assert_eq!(estimate.output_price_per_mtok_micros, Some(15_000_000));
         assert_eq!(estimate.cache_read_price_per_mtok_micros, Some(250_000));
+        assert_eq!(estimate.cache_write_price_per_mtok_micros, Some(3_125_000));
+    }
+
+    #[test]
+    fn catalog_token_pricing_rejects_unsafe_rate_values() {
+        for rate in ["NaN", "inf", "-0.000001", "1.000000001"] {
+            assert!(
+                openrouter_pricing_from_token_prices(
+                    Some(rate),
+                    Some("0.000001"),
+                    None,
+                    None,
+                    RouteCostSource::FirstPartyModelCatalog,
+                    RouteCostConfidence::Exact,
+                    None,
+                )
+                .is_none(),
+                "unsafe published rate {rate:?} must remain unknown"
+            );
+        }
     }
 
     #[test]

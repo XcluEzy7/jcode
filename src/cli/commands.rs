@@ -3083,12 +3083,14 @@ fn emit_ndjson_event(
             output,
             cache_read_input,
             cache_creation_input,
+            published_rate_cost_micros,
         } => {
             state.usage = crate::agent::TokenUsage {
                 input_tokens: input,
                 output_tokens: output,
                 cache_read_input_tokens: cache_read_input,
                 cache_creation_input_tokens: cache_creation_input,
+                published_rate_cost_micros,
             };
             write_json_line(
                 stdout,
@@ -3098,6 +3100,7 @@ fn emit_ndjson_event(
                     "output": output,
                     "cache_read_input": cache_read_input,
                     "cache_creation_input": cache_creation_input,
+                    "published_rate_cost_micros": published_rate_cost_micros,
                 }),
             )
         }

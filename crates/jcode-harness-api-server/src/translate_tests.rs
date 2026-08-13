@@ -102,6 +102,32 @@ fn connection_phase_is_forwarded_to_api_clients() {
 }
 
 #[test]
+fn token_usage_forwards_cache_write_and_published_rate_cost() {
+    let mut state = state_with_session();
+    let frames = state.legacy_event_to_api(&json!({
+        "type": "tokens",
+        "input": 1_000,
+        "output": 500,
+        "cache_read_input": 250,
+        "cache_creation_input": 100,
+        "published_rate_cost_micros": 7_654,
+    }));
+
+    assert_eq!(frames.len(), 1);
+    assert_eq!(
+        frames[0].event,
+        ApiEvent::TokenUsage {
+            session_id: "s1".to_string(),
+            input: 1_000,
+            output: 500,
+            cache_read_input: Some(250),
+            cache_creation_input: Some(100),
+            published_rate_cost_micros: Some(7_654),
+        }
+    );
+}
+
+#[test]
 fn create_session_maps_to_subscribe() {
     let mut state = BridgeState::default();
     let out = state.api_request_to_legacy(&json!({"req": "create_session", "id": 1}));

@@ -240,6 +240,57 @@ fn test_event_roundtrip() -> Result<()> {
 }
 
 #[test]
+fn token_usage_event_preserves_published_rate_cost_and_defaults_for_older_servers() -> Result<()> {
+    let event = ServerEvent::TokenUsage {
+        input: 1_000,
+        output: 500,
+        cache_read_input: Some(250),
+        cache_creation_input: Some(100),
+        published_rate_cost_micros: Some(7_654),
+    };
+    let json = encode_event(&event);
+    assert!(json.contains("\"published_rate_cost_micros\":7654"));
+
+    let decoded = parse_event_json(json.trim())?;
+    let ServerEvent::TokenUsage {
+        published_rate_cost_micros,
+        ..
+    } = decoded
+    else {
+        return Err(anyhow!("wrong event type"));
+    };
+    assert_eq!(published_rate_cost_micros, Some(7_654));
+
+    let legacy_event = parse_event_json(r#"{"type":"tokens","input":100,"output":50}"#)?;
+    let ServerEvent::TokenUsage {
+        cache_read_input,
+        cache_creation_input,
+        published_rate_cost_micros,
+        ..
+    } = legacy_event
+    else {
+        return Err(anyhow!("wrong legacy event type"));
+    };
+    assert_eq!(cache_read_input, None);
+    assert_eq!(cache_creation_input, None);
+    assert_eq!(published_rate_cost_micros, None);
+
+    let legacy_totals: TokenUsageTotals = serde_json::from_str(
+        r#"{
+            "messages_with_token_usage": 1,
+            "input_tokens": 100,
+            "output_tokens": 50,
+            "cache_reported_input_tokens": 0,
+            "cache_read_input_tokens": 0,
+            "cache_creation_input_tokens": 0
+        }"#,
+    )?;
+    assert_eq!(legacy_totals.messages_with_published_rate_cost, 0);
+    assert_eq!(legacy_totals.published_rate_cost_micros, 0);
+    Ok(())
+}
+
+#[test]
 fn test_context_message_added_event_roundtrip() -> Result<()> {
     let event = ServerEvent::ContextMessageAdded { id: 42 };
     let json = encode_event(&event);
@@ -452,6 +503,8 @@ fn test_history_event_roundtrip_preserves_side_panel_snapshot() -> Result<()> {
             cache_reported_input_tokens: 100,
             cache_read_input_tokens: 80,
             cache_creation_input_tokens: 10,
+            messages_with_published_rate_cost: 2,
+            published_rate_cost_micros: 456_789,
         }),
         all_sessions: Vec::new(),
         client_count: None,
@@ -508,6 +561,10 @@ fn test_history_event_roundtrip_preserves_side_panel_snapshot() -> Result<()> {
     assert_eq!(
         token_usage_totals.map(|totals| totals.cache_read_input_tokens),
         Some(80)
+    );
+    assert_eq!(
+        token_usage_totals.map(|totals| totals.published_rate_cost_micros),
+        Some(456_789)
     );
     assert_eq!(messages.len(), 1);
     assert_eq!(side_panel.focused_page_id.as_deref(), Some("page-1"));

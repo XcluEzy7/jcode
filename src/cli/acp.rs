@@ -915,6 +915,11 @@ impl AcpRuntime {
                     output: _,
                     cache_read_input,
                     cache_creation_input,
+                    // Standard ACP `usage_update` only carries context usage,
+                    // not a currency field. Extended ACP clients received this
+                    // complete ServerEvent through `_jcode/server_event` above,
+                    // including this optional first-party rate-card cost.
+                    published_rate_cost_micros: _,
                 } => {
                     let (provider_name, context_limit) = {
                         let state = session.ui_state.lock().await;

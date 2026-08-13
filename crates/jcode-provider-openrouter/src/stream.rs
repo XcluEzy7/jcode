@@ -424,10 +424,24 @@ impl OpenRouterStream {
                             .and_then(|t| t.as_u64())
                     });
 
-                // Cache creation tokens (Anthropic-style, passed through for some providers)
+                // Cache creation tokens can be reported either as an
+                // Anthropic-style top-level field or as an OpenAI-compatible
+                // prompt-token breakdown. Preserve both shapes so callers can
+                // apply the provider-published cache-write rate when present.
                 let cache_creation_input_tokens = usage
                     .get("cache_creation_input_tokens")
-                    .and_then(|t| t.as_u64());
+                    .and_then(|t| t.as_u64())
+                    .or_else(|| {
+                        usage
+                            .get("cache_write_input_tokens")
+                            .and_then(|t| t.as_u64())
+                    })
+                    .or_else(|| {
+                        usage
+                            .get("prompt_tokens_details")
+                            .and_then(|d| d.get("cache_write_tokens"))
+                            .and_then(|t| t.as_u64())
+                    });
 
                 // Refresh cache pin when we see cache activity
                 if (cache_read_input_tokens.is_some() || cache_creation_input_tokens.is_some())
@@ -742,6 +756,29 @@ mod tests {
         assert!(matches!(
             event,
             Some(StreamEvent::MessageEnd { stop_reason: Some(reason) }) if reason == "length"
+        ));
+    }
+
+    #[test]
+    fn parses_synthetic_openai_usage_cache_breakdown() {
+        // Synthetic exposes an OpenAI-compatible endpoint. When its terminal
+        // usage payload includes cache telemetry, cache counts are a breakdown
+        // of `prompt_tokens`, not extra prompt blocks.
+        let mut stream = test_stream();
+        stream.buffer = concat!(
+            r#"data: {"model":"syn:large:text","choices":[{"finish_reason":"stop"}],"usage":{"prompt_tokens":1000000,"completion_tokens":500000,"prompt_tokens_details":{"cached_tokens":250000,"cache_write_tokens":10000}}}"#,
+            "\n\n"
+        )
+        .to_string();
+
+        assert!(matches!(
+            stream.parse_next_event(),
+            Some(StreamEvent::TokenUsage {
+                input_tokens: Some(1_000_000),
+                output_tokens: Some(500_000),
+                cache_read_input_tokens: Some(250_000),
+                cache_creation_input_tokens: Some(10_000),
+            })
         ));
     }
 

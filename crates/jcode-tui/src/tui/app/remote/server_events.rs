@@ -764,6 +764,7 @@ pub(in crate::tui::app) fn handle_server_event(
             output,
             cache_read_input,
             cache_creation_input,
+            published_rate_cost_micros,
         } => {
             let previous_input = app.streaming.streaming_input_tokens;
             let previous_output = app.streaming.streaming_output_tokens;
@@ -789,15 +790,19 @@ pub(in crate::tui::app) fn handle_server_event(
                     .token_accounting
                     .total_output_tokens
                     .saturating_add(output);
-                // The server only reports tokens, never a dollar cost, so the
-                // remote client prices each completed call itself. This is the
-                // first usage snapshot for this call, so bill the full counts.
-                app.accrue_remote_call_cost(
-                    input,
-                    output,
-                    app.streaming.streaming_cache_read_tokens.unwrap_or(0),
-                    app.streaming.streaming_cache_creation_tokens.unwrap_or(0),
-                );
+                if let Some(cost_micros) = published_rate_cost_micros {
+                    app.accrue_server_published_rate_cost(cost_micros);
+                } else {
+                    // Old servers and providers without a first-party catalog
+                    // still send only tokens, so preserve legacy client-side
+                    // accounting for those routes.
+                    app.accrue_remote_call_cost(
+                        input,
+                        output,
+                        app.streaming.streaming_cache_read_tokens.unwrap_or(0),
+                        app.streaming.streaming_cache_creation_tokens.unwrap_or(0),
+                    );
+                }
                 app.last_api_completed = Some(Instant::now());
                 app.last_api_completed_provider = Some(<App as TuiState>::provider_name(app));
                 app.last_api_completed_model = Some(<App as TuiState>::provider_model(app));
@@ -819,21 +824,23 @@ pub(in crate::tui::app) fn handle_server_event(
                     .token_accounting
                     .total_output_tokens
                     .saturating_add(output.saturating_sub(previous_output));
-                // Bill only the new tokens since the previous snapshot for this
-                // same call, so a call that reports usage multiple times while
-                // streaming is billed exactly once overall.
-                app.accrue_remote_call_cost(
-                    input.saturating_sub(previous_input),
-                    output.saturating_sub(previous_output),
-                    app.streaming
-                        .streaming_cache_read_tokens
-                        .unwrap_or(0)
-                        .saturating_sub(previous_cache_read.unwrap_or(0)),
-                    app.streaming
-                        .streaming_cache_creation_tokens
-                        .unwrap_or(0)
-                        .saturating_sub(previous_cache_creation.unwrap_or(0)),
-                );
+                // A server-issued published amount belongs to the first final
+                // usage snapshot. Ignore it on later snapshots to prevent
+                // double counting. Older token-only events retain delta pricing.
+                if published_rate_cost_micros.is_none() {
+                    app.accrue_remote_call_cost(
+                        input.saturating_sub(previous_input),
+                        output.saturating_sub(previous_output),
+                        app.streaming
+                            .streaming_cache_read_tokens
+                            .unwrap_or(0)
+                            .saturating_sub(previous_cache_read.unwrap_or(0)),
+                        app.streaming
+                            .streaming_cache_creation_tokens
+                            .unwrap_or(0)
+                            .saturating_sub(previous_cache_creation.unwrap_or(0)),
+                    );
+                }
 
                 let had_cache_telemetry =
                     previous_cache_read.is_some() || previous_cache_creation.is_some();

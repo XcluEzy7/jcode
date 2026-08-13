@@ -69,6 +69,8 @@ pub enum TimelineEventKind {
         cache_read: Option<u64>,
         #[serde(default)]
         cache_creation: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        published_rate_cost_micros: Option<u64>,
     },
 
     /// Turn complete (commits streaming text, resets to idle)
@@ -275,6 +277,7 @@ pub fn export_timeline(session: &Session) -> Vec<TimelineEvent> {
                             output: usage.output_tokens,
                             cache_read: usage.cache_read_input_tokens,
                             cache_creation: usage.cache_creation_input_tokens,
+                            published_rate_cost_micros: usage.published_rate_cost_micros,
                         },
                     });
                 }
@@ -498,6 +501,7 @@ pub fn timeline_to_replay_events(timeline: &[TimelineEvent]) -> Vec<(u64, Replay
                 output,
                 cache_read,
                 cache_creation,
+                published_rate_cost_micros,
             } => {
                 out.push((
                     delay,
@@ -506,6 +510,7 @@ pub fn timeline_to_replay_events(timeline: &[TimelineEvent]) -> Vec<(u64, Replay
                         output: *output,
                         cache_read_input: *cache_read,
                         cache_creation_input: *cache_creation,
+                        published_rate_cost_micros: *published_rate_cost_micros,
                     }),
                 ));
             }

@@ -125,6 +125,7 @@ pub(crate) fn openrouter_pricing_from_model_pricing(
         pricing.prompt.as_deref(),
         pricing.completion.as_deref(),
         pricing.input_cache_read.as_deref(),
+        pricing.input_cache_write.as_deref(),
         source,
         confidence,
         note,
@@ -174,6 +175,30 @@ fn usd_to_micros(usd: f64) -> u64 {
     (usd * 1_000_000.0).round() as u64
 }
 
+fn synthetic_catalog_pricing(model: &str) -> Option<RouteCheapnessEstimate> {
+    let profile = crate::provider_catalog::openai_compatible_profile_by_id("synthetic")?;
+    let model = jcode_provider_core::model_id::strip_long_context_suffix(model).trim();
+    let pricing = openrouter::compatible_profile_model_pricing(profile.id, model);
+
+    let Some(pricing) = pricing else {
+        // Pricing lookups never block on the network. Ask the profile runtime
+        // to refresh its own catalog so a subsequent request can use the
+        // provider-published value instead of a third-party fallback.
+        openrouter::maybe_schedule_openai_compatible_profile_catalog_refresh(
+            profile,
+            "Synthetic pricing lookup",
+        );
+        return None;
+    };
+
+    openrouter_pricing_from_model_pricing(
+        &pricing,
+        RouteCostSource::FirstPartyModelCatalog,
+        RouteCostConfidence::Exact,
+        Some("Synthetic /models catalog pricing".to_string()),
+    )
+}
+
 /// Unified metered per-token pricing resolver for any provider/model pair.
 ///
 /// `source_key` is the cross-provider activity key (see
@@ -216,6 +241,14 @@ pub fn metered_pricing_for_source_with_tier(
         && let Some(estimate) = openrouter_route_pricing(model, "auto")
     {
         return Some(estimate);
+    }
+
+    // Synthetic exposes current per-token rates for the exact aliases it
+    // serves through its authenticated `/models` catalog. Do not substitute a
+    // models.dev average or a generic price when that first-party data is
+    // unavailable: an unknown price is more honest than a fabricated one.
+    if source_key.eq_ignore_ascii_case("openai-compatible:synthetic") {
+        return synthetic_catalog_pricing(model);
     }
 
     // 3. Live models.dev catalog (disk cache; refreshes in the background).
@@ -427,16 +460,6 @@ mod tests {
                         cache_write_usd_per_mtok: None,
                     },
                 ),
-                (
-                    "synthetic",
-                    "syn:small:text",
-                    crate::model_pricing::ModelCost {
-                        input_usd_per_mtok: 0.20,
-                        output_usd_per_mtok: 0.60,
-                        cache_read_usd_per_mtok: None,
-                        cache_write_usd_per_mtok: None,
-                    },
-                ),
             ]);
 
             // Static table wins for curated Anthropic models.
@@ -454,19 +477,163 @@ mod tests {
             assert_eq!(flash.output_price_per_mtok_micros, Some(280_000));
             assert_eq!(flash.cache_read_price_per_mtok_micros, Some(2_800));
 
-            let synthetic =
-                metered_pricing_for_source("openai-compatible:synthetic", "syn:small:text")
-                    .expect("priced Synthetic model");
-            assert_eq!(synthetic.source, RouteCostSource::ModelsDevCatalog);
-            assert_eq!(synthetic.input_price_per_mtok_micros, Some(200_000));
-            assert_eq!(synthetic.output_price_per_mtok_micros, Some(600_000));
-
             // Unknown models return None instead of a fabricated price.
             assert!(
                 metered_pricing_for_source("openai-compatible:deepseek", "unknown-model").is_none()
             );
 
             crate::model_pricing::clear_memory_cache_for_tests();
+        });
+    }
+
+    #[test]
+    fn synthetic_pricing_uses_first_party_profile_catalog_without_models_dev_fallback() {
+        with_clean_provider_test_env(|| {
+            crate::model_pricing::clear_memory_cache_for_tests();
+            crate::model_pricing::save_test_cache(&[
+                (
+                    "synthetic",
+                    "syn:large:text",
+                    crate::model_pricing::ModelCost {
+                        // Deliberately wrong. Synthetic aliases must never be
+                        // priced from this third-party catalog.
+                        input_usd_per_mtok: 99.0,
+                        output_usd_per_mtok: 99.0,
+                        cache_read_usd_per_mtok: Some(99.0),
+                        cache_write_usd_per_mtok: Some(99.0),
+                    },
+                ),
+                (
+                    "synthetic",
+                    "syn:not-in-catalog",
+                    crate::model_pricing::ModelCost {
+                        input_usd_per_mtok: 1.0,
+                        output_usd_per_mtok: 1.0,
+                        cache_read_usd_per_mtok: None,
+                        cache_write_usd_per_mtok: None,
+                    },
+                ),
+            ]);
+            let profile = crate::provider_catalog::openai_compatible_profile_by_id("synthetic")
+                .expect("Synthetic profile");
+            let resolved = crate::provider_catalog::resolve_openai_compatible_profile(profile);
+            jcode_provider_openrouter::save_disk_cache_with_source_for_namespace(
+                profile.id,
+                &[jcode_provider_openrouter::ModelInfo {
+                    id: "syn:large:text".to_string(),
+                    name: "Synthetic Large".to_string(),
+                    context_length: None,
+                    pricing: openrouter::ModelPricing {
+                        prompt: Some("0.000001".to_string()),
+                        completion: Some("0.000003".to_string()),
+                        input_cache_read: Some("0.00000016".to_string()),
+                        input_cache_write: Some("0".to_string()),
+                    },
+                    created: None,
+                }],
+                Some(&resolved.api_base),
+            );
+
+            let estimate =
+                metered_pricing_for_source("openai-compatible:synthetic", "syn:large:text")
+                    .expect("Synthetic profile catalog price");
+            assert_eq!(estimate.source, RouteCostSource::FirstPartyModelCatalog);
+            assert_eq!(estimate.confidence, RouteCostConfidence::Exact);
+            assert_eq!(estimate.input_price_per_mtok_micros, Some(1_000_000));
+            assert_eq!(estimate.output_price_per_mtok_micros, Some(3_000_000));
+            assert_eq!(estimate.cache_read_price_per_mtok_micros, Some(160_000));
+            assert_eq!(estimate.cache_write_price_per_mtok_micros, Some(0));
+
+            assert!(
+                metered_pricing_for_source("openai-compatible:synthetic", "syn:not-in-catalog")
+                    .is_none(),
+                "missing Synthetic catalog prices must remain unknown"
+            );
+            crate::model_pricing::clear_memory_cache_for_tests();
+        });
+    }
+
+    #[test]
+    fn stale_synthetic_profile_catalog_price_is_not_used() {
+        with_clean_provider_test_env(|| {
+            let profile = crate::provider_catalog::openai_compatible_profile_by_id("synthetic")
+                .expect("Synthetic profile");
+            let resolved = crate::provider_catalog::resolve_openai_compatible_profile(profile);
+            let cached_at = jcode_provider_openrouter::current_unix_secs()
+                .expect("clock")
+                .saturating_sub(
+                    crate::provider::OPENAI_COMPATIBLE_PROFILE_CATALOG_SOFT_REFRESH_SECS,
+                );
+            let cache = jcode_provider_openrouter::DiskCache {
+                cached_at,
+                source_api_base: Some(resolved.api_base.clone()),
+                models: vec![jcode_provider_openrouter::ModelInfo {
+                    id: "syn:large:text".to_string(),
+                    name: "Synthetic Large".to_string(),
+                    context_length: None,
+                    pricing: openrouter::ModelPricing {
+                        prompt: Some("0.000001".to_string()),
+                        completion: Some("0.000003".to_string()),
+                        input_cache_read: Some("0.00000016".to_string()),
+                        input_cache_write: Some("0".to_string()),
+                    },
+                    created: None,
+                }],
+            };
+            let path =
+                std::path::PathBuf::from(std::env::var_os("JCODE_HOME").expect("test JCODE_HOME"))
+                    .join("cache")
+                    .join("synthetic_models.json");
+            std::fs::create_dir_all(path.parent().expect("cache parent")).expect("cache dir");
+            std::fs::write(&path, serde_json::to_vec(&cache).expect("serialize cache"))
+                .expect("write stale cache");
+
+            assert!(
+                metered_pricing_for_source("openai-compatible:synthetic", "syn:large:text")
+                    .is_none(),
+                "a stale first-party rate must be refreshed, not persisted as a call cost"
+            );
+        });
+    }
+
+    #[test]
+    fn future_dated_synthetic_profile_catalog_price_is_not_used() {
+        with_clean_provider_test_env(|| {
+            let profile = crate::provider_catalog::openai_compatible_profile_by_id("synthetic")
+                .expect("Synthetic profile");
+            let resolved = crate::provider_catalog::resolve_openai_compatible_profile(profile);
+            let cached_at = jcode_provider_openrouter::current_unix_secs()
+                .expect("clock")
+                .saturating_add(1);
+            let cache = jcode_provider_openrouter::DiskCache {
+                cached_at,
+                source_api_base: Some(resolved.api_base.clone()),
+                models: vec![jcode_provider_openrouter::ModelInfo {
+                    id: "syn:large:text".to_string(),
+                    name: "Synthetic Large".to_string(),
+                    context_length: None,
+                    pricing: openrouter::ModelPricing {
+                        prompt: Some("0.000001".to_string()),
+                        completion: Some("0.000003".to_string()),
+                        input_cache_read: Some("0.00000016".to_string()),
+                        input_cache_write: Some("0".to_string()),
+                    },
+                    created: None,
+                }],
+            };
+            let path =
+                std::path::PathBuf::from(std::env::var_os("JCODE_HOME").expect("test JCODE_HOME"))
+                    .join("cache")
+                    .join("synthetic_models.json");
+            std::fs::create_dir_all(path.parent().expect("cache parent")).expect("cache dir");
+            std::fs::write(&path, serde_json::to_vec(&cache).expect("serialize cache"))
+                .expect("write future cache");
+
+            assert!(
+                metered_pricing_for_source("openai-compatible:synthetic", "syn:large:text")
+                    .is_none(),
+                "a future-dated first-party rate must be refreshed, not persisted as a call cost"
+            );
         });
     }
 }

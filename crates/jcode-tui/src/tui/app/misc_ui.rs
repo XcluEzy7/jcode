@@ -12,9 +12,17 @@ pub(crate) struct ResolvedTokenPricing {
     pub completion_price: f32,
     /// Cache-read price in $/1M tokens when known; falls back to `prompt_price`.
     pub cache_read_price: Option<f32>,
+    /// Cache-write price in $/1M tokens when the provider publishes one.
+    /// Synthetic uses this to preserve an explicit zero-cost cache write rather
+    /// than guessing at its fresh-input rate.
+    pub cache_write_price: Option<f32>,
     /// Whether the active model is Anthropic/Claude (drives split-accounting and
     /// the cache-write premium).
     pub is_anthropic: bool,
+    /// Whether cache token counters are distinct billable blocks or a breakdown
+    /// of the reported input total. This is a provider protocol contract, not a
+    /// heuristic based on which counters happen to be present in one response.
+    pub cache_accounting: jcode_provider_core::CacheTokenAccounting,
 }
 
 impl ResolvedTokenPricing {
@@ -29,22 +37,21 @@ impl ResolvedTokenPricing {
     ///     `input_tokens`, so we subtract the cache-read portion to bill it at the
     ///     cheaper cache rate.
     ///
-    /// Mirrors the heuristic the cache/context paths use (see
-    /// `effective_prompt_tokens` / `effective_context_tokens_from_usage`).
+    /// Returns `None` for an impossible breakdown or when an OpenAI-compatible
+    /// provider reports cache creation without publishing its cache-write rate.
     pub fn cost_for_usage(
         &self,
         input_tokens: u64,
         output_tokens: u64,
         cache_read_tokens: u64,
         cache_creation_tokens: u64,
-    ) -> f32 {
-        let split_accounting =
-            self.is_anthropic || cache_creation_tokens > 0 || cache_read_tokens > input_tokens;
-
-        let fresh_input_tokens = if split_accounting {
-            input_tokens
-        } else {
-            input_tokens.saturating_sub(cache_read_tokens.min(input_tokens))
+    ) -> Option<f32> {
+        let fresh_input_tokens = match self.cache_accounting {
+            jcode_provider_core::CacheTokenAccounting::BreakdownOfInput => {
+                let cache_tokens = cache_read_tokens.checked_add(cache_creation_tokens)?;
+                input_tokens.checked_sub(cache_tokens)?
+            }
+            jcode_provider_core::CacheTokenAccounting::SeparateFromInput => input_tokens,
         };
 
         let prompt_cost = (fresh_input_tokens as f32 * self.prompt_price) / 1_000_000.0;
@@ -55,28 +62,48 @@ impl ResolvedTokenPricing {
             Some(price) => (cache_read_tokens as f32 * price) / 1_000_000.0,
             None => (cache_read_tokens as f32 * self.prompt_price) / 1_000_000.0,
         };
-        // Cache *writes* (cache-creation) are billed at a premium over the base
-        // input rate. Anthropic charges 1.25x for the 5-minute TTL and 2x for the
-        // 1-hour TTL; other split-accounting providers we approximate at the base
-        // input rate. Subset-accounting providers fold writes into `input_tokens`
-        // (and rarely report a creation count), so we only add this for split
-        // accounting to avoid double counting.
-        let cache_write_cost = if split_accounting && cache_creation_tokens > 0 {
-            let multiplier = if self.is_anthropic {
-                if crate::provider::anthropic::is_cache_ttl_1h() {
-                    2.0
+        // Cache *writes* (cache-creation) are billed at their provider-published
+        // rate when one exists. Anthropic is the historical fallback because it
+        // publishes TTL multipliers rather than a single catalog number. Other
+        // legacy routes retain the base-input fallback. OpenAI-compatible cache
+        // breakdowns need an explicit write price, so a missing first-party rate
+        // remains unknown instead of being guessed as fresh input.
+        let cache_write_cost = match (cache_creation_tokens, self.cache_write_price) {
+            (0, _) => 0.0,
+            (tokens, Some(price)) => (tokens as f32 * price) / 1_000_000.0,
+            (_, None)
+                if self.cache_accounting
+                    == jcode_provider_core::CacheTokenAccounting::BreakdownOfInput =>
+            {
+                return None;
+            }
+            (tokens, None) => {
+                let price = if self.is_anthropic {
+                    let multiplier = if crate::provider::anthropic::is_cache_ttl_1h() {
+                        2.0
+                    } else {
+                        1.25
+                    };
+                    self.prompt_price * multiplier
                 } else {
-                    1.25
-                }
-            } else {
-                1.0
-            };
-            (cache_creation_tokens as f32 * self.prompt_price * multiplier) / 1_000_000.0
-        } else {
-            0.0
+                    self.prompt_price
+                };
+                (tokens as f32 * price) / 1_000_000.0
+            }
         };
 
-        prompt_cost + completion_cost + cache_read_cost + cache_write_cost
+        Some(prompt_cost + completion_cost + cache_read_cost + cache_write_cost)
+    }
+}
+
+/// Native OpenAI and explicit OpenAI-compatible profiles report cache counters
+/// as portions of `prompt_tokens`. Other transports retain their established
+/// separate-block semantics until their protocol contract is known.
+fn cache_accounting_for_source(source_key: &str) -> jcode_provider_core::CacheTokenAccounting {
+    if source_key == "openai:api-key" || source_key.starts_with("openai-compatible:") {
+        jcode_provider_core::CacheTokenAccounting::BreakdownOfInput
+    } else {
+        jcode_provider_core::CacheTokenAccounting::SeparateFromInput
     }
 }
 
@@ -224,7 +251,18 @@ impl App {
         }
 
         let model = self.provider.model().to_string();
+        let source_key = self.active_pricing_source_key(is_anthropic, is_openai);
         self.refresh_cached_pricing(&model, is_anthropic, is_openai);
+
+        // Synthetic publishes exact, per-alias token rates from its own
+        // authenticated `/models` catalog. Never replace a missing first-party
+        // entry with the generic $15/$60 defaults while that catalog refreshes.
+        if source_key == "openai-compatible:synthetic"
+            && (self.cost.cached_prompt_price.is_none()
+                || self.cost.cached_completion_price.is_none())
+        {
+            return;
+        }
 
         // Pricing in $/1M tokens. Anthropic resolves real per-model pricing in
         // refresh_cached_pricing; other providers fall back to the generic
@@ -237,15 +275,19 @@ impl App {
             prompt_price,
             completion_price,
             cache_read_price,
+            cache_write_price: self.cost.cached_cache_write_price,
             is_anthropic,
+            cache_accounting: cache_accounting_for_source(&source_key),
         };
 
-        let call_cost = pricing.cost_for_usage(
+        let Some(call_cost) = pricing.cost_for_usage(
             self.streaming.streaming_input_tokens,
             self.streaming.streaming_output_tokens,
             self.streaming.streaming_cache_read_tokens.unwrap_or(0),
             self.streaming.streaming_cache_creation_tokens.unwrap_or(0),
-        );
+        ) else {
+            return;
+        };
         self.cost.total_cost += call_cost;
         self.record_api_key_spend(call_cost);
     }
@@ -278,12 +320,24 @@ impl App {
         let Some(pricing) = self.resolve_remote_cost_pricing() else {
             return;
         };
-        let call_cost = pricing.cost_for_usage(
+        let Some(call_cost) = pricing.cost_for_usage(
             input_delta,
             output_delta,
             cache_read_delta,
             cache_creation_delta,
-        );
+        ) else {
+            return;
+        };
+        self.cost.total_cost += call_cost;
+        self.record_api_key_spend(call_cost);
+    }
+
+    /// Use the authoritative per-call amount supplied by the server after it
+    /// combined terminal token usage with an upstream provider's published model
+    /// catalog. This avoids a remote client independently applying its stale
+    /// cache, a third-party catalog, or a generic fallback rate.
+    pub(super) fn accrue_server_published_rate_cost(&mut self, cost_micros: u64) {
+        let call_cost = cost_micros as f32 / 1_000_000.0;
         self.cost.total_cost += call_cost;
         self.record_api_key_spend(call_cost);
     }
@@ -303,29 +357,42 @@ impl App {
         &mut self,
         totals: &crate::protocol::TokenUsageTotals,
     ) {
+        if totals.messages_with_published_rate_cost > 0 {
+            // A historical session can contain older calls that predate this
+            // field. Once any per-call published amount exists, the persisted
+            // aggregate is the only part that is safe to display: repricing
+            // the remaining token totals at today's rate would misstate past
+            // Synthetic spend.
+            self.cost.total_cost = totals.published_rate_cost_micros as f32 / 1_000_000.0;
+            return;
+        }
         if totals.input_tokens == 0 && totals.output_tokens == 0 {
             return;
         }
         let Some(pricing) = self.resolve_remote_cost_pricing() else {
             return;
         };
-        let cost = pricing.cost_for_usage(
+        let Some(cost) = pricing.cost_for_usage(
             totals.input_tokens,
             totals.output_tokens,
             totals.cache_read_input_tokens,
             totals.cache_creation_input_tokens,
-        );
+        ) else {
+            return;
+        };
         if cost.is_finite() {
             self.cost.total_cost = cost;
         }
     }
 
-    /// Persist an API-key call cost into the cross-provider activity ledger so
-    /// `/usage` can show per-login spend (today / month / all-time). Only ever
-    /// called from the billed-per-token paths, so every dollar recorded here
-    /// is real API-key spend rather than subscription usage.
+    /// Persist a calculated API-key cost into the cross-provider activity ledger
+    /// so `/usage` can show per-login spend (today / month / all-time).
+    /// Synthetic amounts use its published rate card, while other routes retain
+    /// their existing pricing source. This is never a provider invoice receipt.
     fn record_api_key_spend(&self, call_cost: f32) {
-        if !call_cost.is_finite() || call_cost <= 0.0 {
+        // Replay is a historical rendering mode. Replaying its token events may
+        // update the visible cost, but must never turn history into new spend.
+        if self.is_replay || !call_cost.is_finite() || call_cost <= 0.0 {
             return;
         }
         use crate::tui::TuiState;
@@ -376,11 +443,25 @@ impl App {
         }
 
         self.refresh_cached_pricing(&model, is_anthropic, is_openai);
+        let source_key = self.active_pricing_source_key(is_anthropic, is_openai);
+        let cache_accounting = cache_accounting_for_source(&source_key);
+        if source_key == "openai-compatible:synthetic" {
+            return Some(ResolvedTokenPricing {
+                prompt_price: self.cost.cached_prompt_price?,
+                completion_price: self.cost.cached_completion_price?,
+                cache_read_price: self.cost.cached_cache_read_price,
+                cache_write_price: self.cost.cached_cache_write_price,
+                is_anthropic,
+                cache_accounting,
+            });
+        }
         Some(ResolvedTokenPricing {
             prompt_price: *self.cost.cached_prompt_price.get_or_insert(15.0),
             completion_price: *self.cost.cached_completion_price.get_or_insert(60.0),
             cache_read_price: self.cost.cached_cache_read_price,
+            cache_write_price: self.cost.cached_cache_write_price,
             is_anthropic,
+            cache_accounting,
         })
     }
 
@@ -403,16 +484,7 @@ impl App {
         }
 
         let per_mtok = |micros: Option<u64>| micros.map(|m| m as f32 / 1_000_000.0);
-        let source_key = if is_anthropic {
-            "claude:api-key".to_string()
-        } else if is_openai {
-            "openai:api-key".to_string()
-        } else {
-            use crate::tui::TuiState;
-            let label = <Self as TuiState>::provider_name(self);
-            let runtime = active_runtime_provider_key();
-            crate::provider_activity::source_key_for_provider_label(&label, runtime.as_deref())
-        };
+        let source_key = self.active_pricing_source_key(is_anthropic, is_openai);
         let estimate = crate::provider::pricing::metered_pricing_for_source_with_tier(
             &source_key,
             model,
@@ -423,6 +495,8 @@ impl App {
             self.cost.cached_prompt_price = per_mtok(estimate.input_price_per_mtok_micros);
             self.cost.cached_completion_price = per_mtok(estimate.output_price_per_mtok_micros);
             self.cost.cached_cache_read_price = per_mtok(estimate.cache_read_price_per_mtok_micros);
+            self.cost.cached_cache_write_price =
+                per_mtok(estimate.cache_write_price_per_mtok_micros);
             self.cost.cached_price_model = Some(price_key);
             return;
         }
@@ -436,8 +510,22 @@ impl App {
             self.cost.cached_prompt_price = None;
             self.cost.cached_completion_price = None;
             self.cost.cached_cache_read_price = None;
+            self.cost.cached_cache_write_price = None;
             self.cost.cached_price_model = None;
         }
+    }
+
+    fn active_pricing_source_key(&self, is_anthropic: bool, is_openai: bool) -> String {
+        if is_anthropic {
+            return "claude:api-key".to_string();
+        }
+        if is_openai {
+            return "openai:api-key".to_string();
+        }
+        use crate::tui::TuiState;
+        let label = <Self as TuiState>::provider_name(self);
+        let runtime = active_runtime_provider_key();
+        crate::provider_activity::source_key_for_provider_label(&label, runtime.as_deref())
     }
 
     /// Active service tier for pricing purposes: the server-reported tier for
@@ -565,7 +653,77 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::remote_provider_is_inherently_billed;
+    use super::{
+        ResolvedTokenPricing, cache_accounting_for_source, remote_provider_is_inherently_billed,
+    };
+    use jcode_provider_core::CacheTokenAccounting;
+
+    fn pricing(
+        cache_accounting: CacheTokenAccounting,
+        is_anthropic: bool,
+        cache_write_price: Option<f32>,
+    ) -> ResolvedTokenPricing {
+        ResolvedTokenPricing {
+            prompt_price: 1.0,
+            completion_price: 3.0,
+            cache_read_price: Some(0.16),
+            cache_write_price,
+            is_anthropic,
+            cache_accounting,
+        }
+    }
+
+    #[test]
+    fn synthetic_cache_write_breakdown_is_not_double_counted_locally() {
+        let cost = pricing(CacheTokenAccounting::BreakdownOfInput, false, Some(0.0))
+            .cost_for_usage(1_000_000, 500_000, 250_000, 10_000)
+            .expect("Synthetic publishes a cache-write rate");
+
+        assert!((cost - 2.28).abs() < 0.0001);
+    }
+
+    #[test]
+    fn anthropic_cache_creation_remains_a_separate_input_block() {
+        let cost = pricing(CacheTokenAccounting::SeparateFromInput, true, Some(1.25))
+            .cost_for_usage(1_000_000, 500_000, 250_000, 10_000)
+            .expect("separate cache accounting has a cache-write price");
+
+        assert!((cost - 2.5525).abs() < 0.0001);
+    }
+
+    #[test]
+    fn compatible_profile_cache_counters_are_breakdowns_of_input() {
+        assert_eq!(
+            cache_accounting_for_source("openai-compatible:synthetic"),
+            CacheTokenAccounting::BreakdownOfInput
+        );
+        assert_eq!(
+            cache_accounting_for_source("openai:api-key"),
+            CacheTokenAccounting::BreakdownOfInput
+        );
+        assert_eq!(
+            cache_accounting_for_source("claude:api-key"),
+            CacheTokenAccounting::SeparateFromInput
+        );
+    }
+
+    #[test]
+    fn impossible_compatible_cache_breakdown_has_no_local_cost() {
+        assert_eq!(
+            pricing(CacheTokenAccounting::BreakdownOfInput, false, Some(0.0))
+                .cost_for_usage(10, 0, 8, 3),
+            None
+        );
+    }
+
+    #[test]
+    fn compatible_cache_write_without_a_published_rate_has_no_local_cost() {
+        assert_eq!(
+            pricing(CacheTokenAccounting::BreakdownOfInput, false, None)
+                .cost_for_usage(10, 0, 8, 2),
+            None
+        );
+    }
 
     #[test]
     fn remote_billing_recognizes_deepseek_display_name() {

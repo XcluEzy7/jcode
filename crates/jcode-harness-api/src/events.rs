@@ -83,6 +83,13 @@ pub enum ApiEvent {
         output: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cache_read_input: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cache_creation_input: Option<u64>,
+        /// Cost calculated on the server from a provider's published model
+        /// catalog, in integer micro-dollars. Absent when no authoritative
+        /// first-party rate was available.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        published_rate_cost_micros: Option<u64>,
     },
 
     /// The turn finished; the agent is idle.

@@ -223,6 +223,7 @@ fn token_usage_totals_counts_cache_reported_inputs_only_when_cache_fields_exist(
             output_tokens: 10,
             cache_read_input_tokens: None,
             cache_creation_input_tokens: None,
+            published_rate_cost_micros: Some(120),
         }),
     );
     session.add_message_ext(
@@ -237,6 +238,7 @@ fn token_usage_totals_counts_cache_reported_inputs_only_when_cache_fields_exist(
             output_tokens: 20,
             cache_read_input_tokens: Some(150),
             cache_creation_input_tokens: Some(25),
+            published_rate_cost_micros: None,
         }),
     );
 
@@ -247,6 +249,26 @@ fn token_usage_totals_counts_cache_reported_inputs_only_when_cache_fields_exist(
     assert_eq!(totals.cache_reported_input_tokens, 200);
     assert_eq!(totals.cache_read_input_tokens, 150);
     assert_eq!(totals.cache_creation_input_tokens, 25);
+    assert_eq!(totals.messages_with_published_rate_cost, 1);
+    assert_eq!(totals.published_rate_cost_micros, 120);
+}
+
+#[test]
+fn legacy_stored_token_usage_defaults_published_rate_cost_to_unknown() -> Result<()> {
+    let usage: StoredTokenUsage = serde_json::from_str(
+        r#"{
+            "input_tokens": 100,
+            "output_tokens": 50,
+            "cache_read_input_tokens": 25
+        }"#,
+    )?;
+
+    assert_eq!(usage.input_tokens, 100);
+    assert_eq!(usage.output_tokens, 50);
+    assert_eq!(usage.cache_read_input_tokens, Some(25));
+    assert_eq!(usage.cache_creation_input_tokens, None);
+    assert_eq!(usage.published_rate_cost_micros, None);
+    Ok(())
 }
 
 #[test]

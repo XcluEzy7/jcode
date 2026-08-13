@@ -255,6 +255,12 @@ pub struct StoredTokenUsage {
     pub cache_read_input_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_creation_input_tokens: Option<u64>,
+    /// Per-call cost calculated from an upstream provider's published pricing at
+    /// request completion, stored in integer micro-dollars. This is optional so
+    /// older sessions and providers without an authoritative price remain
+    /// explicitly unknown rather than receiving a fallback estimate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published_rate_cost_micros: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
