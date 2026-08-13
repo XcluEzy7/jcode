@@ -226,21 +226,19 @@ pub(super) async fn handle_clear_session(
     }
     remove_session_interrupt_queue(soft_interrupt_queues, client_session_id).await;
 
-    // `/clear` creates a genuinely fresh session. Do not migrate the old
-    // session's swarm membership or plan participation to the replacement:
-    // doing so lets a subsequent plan snapshot repopulate the cleared UI.
-    let swarm_id_for_update = {
-        let mut members = swarm_members.write().await;
-        members
-            .remove(client_session_id)
-            .and_then(|member| member.swarm_id)
-    };
+    // `/clear` starts a fresh session without migrating prior swarm membership or a plan.
+    let (swarm_id_for_update, swarm_enabled) = swarm_members
+        .write()
+        .await
+        .remove(client_session_id)
+        .map(|member| (member.swarm_id, member.swarm_enabled))
+        .unwrap_or((None, crate::config::config().features.swarm));
     if let Some(ref swarm_id) = swarm_id_for_update {
         let mut swarms = swarms_by_id.write().await;
-        if let Some(swarm) = swarms.get_mut(swarm_id) {
+        if let Some(mut swarm) = swarms.remove(swarm_id) {
             swarm.remove(client_session_id);
-            if swarm.is_empty() {
-                swarms.remove(swarm_id);
+            if !swarm.is_empty() {
+                swarms.insert(swarm_id.clone(), swarm);
             }
         }
     }
@@ -251,21 +249,9 @@ pub(super) async fn handle_clear_session(
         channel_subscriptions_by_session,
     )
     .await;
-    update_member_status(
-        &new_id,
-        "ready",
-        None,
-        swarm_members,
-        swarms_by_id,
-        Some(event_history),
-        Some(event_counter),
-        Some(swarm_event_tx),
-    )
-    .await;
     if let Some(ref swarm_id) = swarm_id_for_update {
         remove_plan_participant(swarm_id, client_session_id, swarm_plans).await;
     }
-
     *client_session_id = new_id.clone();
     {
         let mut connections = client_connections.write().await;
@@ -274,6 +260,20 @@ pub(super) async fn handle_clear_session(
             info.last_seen = Instant::now();
         }
     }
+    ensure_client_swarm_member(
+        &new_id,
+        client_connection_id,
+        &None,
+        client_event_tx,
+        agent,
+        swarm_enabled,
+        swarm_members,
+        swarms_by_id,
+        event_history,
+        event_counter,
+        swarm_event_tx,
+    )
+    .await;
     let _ = client_event_tx.send(ServerEvent::SessionId { session_id: new_id });
     let _ = client_event_tx.send(ServerEvent::Done { id });
     crate::logging::event_info(

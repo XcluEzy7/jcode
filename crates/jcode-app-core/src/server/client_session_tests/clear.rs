@@ -2,8 +2,7 @@ use super::*;
 use anyhow::{Result, anyhow};
 
 #[tokio::test]
-async fn handle_clear_session_replaces_runtime_handles_and_updates_shutdown_registration()
--> Result<()> {
+async fn handle_clear_session_replaces_runtime_handles_and_starts_fresh_swarm() -> Result<()> {
     let _guard = crate::storage::lock_test_env();
 
     let old_session_id = "session_before_clear";
@@ -117,9 +116,26 @@ async fn handle_clear_session_replaces_runtime_handles_and_updates_shutdown_regi
     .await;
 
     assert_ne!(client_session_id, old_session_id);
-    assert!(swarm_members.read().await.is_empty());
-    assert!(swarm_members.read().await.get(&client_session_id).is_none());
+    let fresh_swarm_id = format!("session:{client_session_id}");
+    let members = swarm_members.read().await;
+    let fresh_member = members
+        .get(&client_session_id)
+        .ok_or_else(|| anyhow!("cleared session should be enrolled in a fresh swarm"))?;
+    assert_eq!(
+        fresh_member.swarm_id.as_deref(),
+        Some(fresh_swarm_id.as_str())
+    );
+    assert!(fresh_member.swarm_enabled);
+    assert!(fresh_member.report_back_to_session_id.is_none());
+    drop(members);
     assert!(swarms_by_id.read().await.get("swarm-test").is_none());
+    assert!(
+        swarms_by_id
+            .read()
+            .await
+            .get(&fresh_swarm_id)
+            .is_some_and(|members| members.contains(&client_session_id))
+    );
     let plans = swarm_plans.read().await;
     assert!(!plans["swarm-test"].participants.contains(old_session_id));
     assert!(
