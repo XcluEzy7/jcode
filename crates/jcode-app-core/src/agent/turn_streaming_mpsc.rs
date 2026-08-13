@@ -288,7 +288,7 @@ impl Agent {
                                             active_messages: None,
                                             zone_before: None,
                                             zone_after: None,
-                                            action_kind: None,
+                                            action_kind: Some("auto_recovery".to_string()),
                                         });
                                         continue;
                                     }
@@ -460,7 +460,7 @@ impl Agent {
                                 active_messages: None,
                                 zone_before: None,
                                 zone_after: None,
-                                action_kind: None,
+                                action_kind: Some("auto_recovery".to_string()),
                             });
                             break;
                         }
@@ -907,7 +907,7 @@ impl Agent {
                                 active_messages: None,
                                 zone_before: None,
                                 zone_after: None,
-                                action_kind: None,
+                                action_kind: Some("auto_recovery".to_string()),
                             });
                             break;
                         }
@@ -1147,7 +1147,7 @@ impl Agent {
                     active_messages: None,
                     zone_before: None,
                     zone_after: None,
-                    action_kind: None,
+                    action_kind: Some("openai_native".to_string()),
                 });
             }
 

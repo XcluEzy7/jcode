@@ -176,6 +176,12 @@ impl App {
             ));
         }
 
+        if let (Some(before), Some(after)) = (&event.zone_before, &event.zone_after) {
+            details.push(format!("zone {} → {}", before, after));
+        } else if let Some(after) = &event.zone_after {
+            details.push(format!("zone → {}", after));
+        }
+
         details
     }
 

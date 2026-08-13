@@ -209,7 +209,14 @@ fn select_messages<'a>(messages: &'a [Message], params: &ContextRecallInput) -> 
         .unwrap_or_default();
 
     let offset = params.offset.unwrap_or(0);
-    let limit = params.limit.unwrap_or(DEFAULT_LIMIT);
+    // In query mode (terms present), apply a default limit for pagination.
+    // In range mode (no query), return all turns in the range — the caller
+    // already bounded the request with start/end and max_chars.
+    let limit = params.limit.unwrap_or(if terms.is_empty() {
+        usize::MAX
+    } else {
+        DEFAULT_LIMIT
+    });
 
     let mut matched: Vec<(usize, &'a Message, usize)> = messages[range_start..range_end]
         .iter()
