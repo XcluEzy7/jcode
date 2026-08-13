@@ -198,6 +198,12 @@ Default section order:
 
 When the user requests a durable behavior change, record it here or in the relevant child AGENTS.md
 
+- **Never commit real personal info** (IPs, hostnames, credentials, account IDs,
+  email addresses) into any tracked repo file. Always use placeholders like
+  `<your-tailnet-ip>` or `user@example.com`. This applies to docs, config
+  examples, comments, and test fixtures. The only exception is info that is
+  external to the repo being worked on and already public.
+
 ## Child DOX Index
 
 - [`crates/`](crates/AGENTS.md) — Rust workspace: all library and binary crates
