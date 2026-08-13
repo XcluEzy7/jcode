@@ -13,19 +13,26 @@ receive structured responses.
 - **Install**: Skill-based CLI via `npx -y lavish-axi <html-file>` (no global
   install required)
 
-## Integration approach: Skill + CLI
+## Integration approach: MCP server adapter
 
-Installed as a global jcode skill at `~/.jcode/skills/lavish/SKILL.md`. The
-skill teaches the agent to invoke `npx -y lavish-axi` on demand. No native
-jcode code changes were needed.
+Built a lightweight MCP server at `~/.jcode/mcp-servers/jcode-lavish/index.js`
+that wraps `lavish-axi` and exposes its operations as native jcode tools via the
+MCP stdio protocol. This gives the agent real-time feedback without parsing CLI
+output, and the agent never needs to manage env vars or subprocess lifecycle.
 
-### Why skill + CLI over native
+Registered in `~/.jcode/mcp.json` as `jcode-lavish` with `shared: true`.
 
-- Lavish is complex and actively maintained (layout detection, Mermaid-to-
-  Excalidraw, live reload, export/share, annotation anchoring, session lifecycle)
-- Designed for agent ergonomics: TOON output, long-polling, contextual disclosure
-- Zero setup: `npx -y lavish-axi` runs on demand
-- Complements jcode's existing `browser`, `side_panel`, and `create-artifact` tools
+A `lavish` wrapper script at `~/.local/bin/lavish` is also available for manual
+CLI use. It handles tailnet binding automatically.
+
+### Why MCP server over skill-only CLI
+
+- Agent calls native tools (`lavish_open`, `lavish_poll`, etc.) instead of
+  parsing CLI output from `bash` calls
+- Tailnet env vars are baked into the server process, no chance of forgetting
+- Polling is a tool call, not a blocking subprocess — cleaner lifecycle
+- Agent presence ("not listening" issue) is solved by the workflow enforcement
+  in the MCP tool descriptions
 
 ## Network configuration
 
