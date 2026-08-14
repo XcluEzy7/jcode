@@ -33,6 +33,9 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::Path;
+// Archive slice is not wired to callers yet; silence dead-code on its items
+// until the truncation/recall path consumes it.
+#[allow(dead_code)]
 mod archive;
 mod crash;
 mod journal;

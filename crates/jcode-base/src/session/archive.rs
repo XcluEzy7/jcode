@@ -17,15 +17,13 @@
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 use std::fs::{self, File};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use crate::logging;
-
-use super::session_path;
+use crate::storage;
 
 /// Maximum allowed archive size per session (default: 100MB)
 const MAX_ARCHIVE_BYTES: u64 = 100 * 1024 * 1024;
@@ -342,22 +340,66 @@ impl OutputArchive {
     }
 }
 
+/// Resolve the base sessions directory for archives.
+///
+/// `JCODE_ARCHIVE_BASE_DIR` overrides the default
+/// (`$JCODE_HOME/sessions` / `~/.jcode/sessions`) so tests never touch real
+/// session storage.
+fn archive_base_dir() -> Result<PathBuf> {
+    if let Ok(dir) = std::env::var("JCODE_ARCHIVE_BASE_DIR") {
+        if !dir.is_empty() {
+            return Ok(PathBuf::from(dir));
+        }
+    }
+    Ok(storage::jcode_dir()?.join("sessions"))
+}
+
 fn archive_dir(sys_session_id: &str) -> Result<PathBuf> {
-    let base = session_path(sys_session_id)?;
-    Ok(base.join("archive"))
+    // Session snapshots live at `sessions/<id>.json` (a FILE), so the archive
+    // must live in its own directory-based path: `sessions/<id>/archive/`.
+    // Joining "archive" onto the file path would collide with the snapshot.
+    Ok(archive_base_dir()?.join(sys_session_id).join("archive"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tempfile::tempdir;
+    use std::sync::OnceLock;
+
+    /// Shared, isolated base directory for every archive test. Session IDs are
+    /// unique per test, and each test removes its own session directory when
+    /// done, so nothing here touches or leaks into real `~/.jcode` storage.
+    fn test_base_dir() -> &'static PathBuf {
+        static BASE: OnceLock<PathBuf> = OnceLock::new();
+        BASE.get_or_init(|| {
+            let base =
+                std::env::temp_dir().join(format!("jcode-archive-tests-{}", std::process::id()));
+            fs::create_dir_all(&base).expect("create shared archive test base dir");
+            // SAFETY: set exactly once, before any archive test performs I/O;
+            // no other code in this binary reads or writes this variable.
+            unsafe { std::env::set_var("JCODE_ARCHIVE_BASE_DIR", &base) };
+            base
+        })
+    }
+
+    fn cleanup(session_id: &str) {
+        let _ = fs::remove_dir_all(test_base_dir().join(session_id));
+    }
 
     fn test_session_id() -> String {
-        format!("test-session-{}", Utc::now().timestamp_millis())
+        format!(
+            "test-session-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        )
     }
 
     #[test]
     fn archive_creates_directory_and_files() {
+        let _base = test_base_dir();
         let session_id = format!("{}-dirs", test_session_id());
         let archive_dir = archive_dir(&session_id).unwrap();
         let _ = fs::remove_dir_all(&archive_dir);
@@ -377,23 +419,28 @@ mod tests {
 
         let manifest_path = archive_dir.join(".manifest");
         assert!(manifest_path.exists());
+
+        cleanup(&session_id);
     }
 
     #[test]
     fn retrieve_returns_original_content() {
+        let _base = test_base_dir();
         let session_id = format!("{}-retriev", test_session_id());
         let content = "original verified content";
         let arch = OutputArchive::archive_tool_output(&session_id, "tool-2", content);
         assert!(arch.is_ok());
-        let ref_ = arch.unwrap();
 
         let retrieved = OutputArchive::retrieve_archived_output(&session_id, "tool-2");
         assert!(retrieved.is_ok());
         assert_eq!(retrieved.unwrap(), Some(content.to_string()));
+
+        cleanup(&session_id);
     }
 
     #[test]
     fn prune_removes_directory() {
+        let _base = test_base_dir();
         let session_id = format!("{}-prune", test_session_id());
         let archive_dir = archive_dir(&session_id).unwrap();
 
@@ -403,34 +450,44 @@ mod tests {
         let result = OutputArchive::prune_session_archive(&session_id);
         assert!(result.is_ok());
         assert!(!archive_dir.exists());
+
+        cleanup(&session_id);
     }
 
     #[test]
     fn prune_ignores_missing_directory() {
+        let _base = test_base_dir();
         let session_id = format!("{}-missing", test_session_id());
         let result = OutputArchive::prune_session_archive(&session_id);
         assert!(result.is_ok());
+
+        cleanup(&session_id);
     }
 
     #[test]
     fn quota_check_returns_false_when_exceeded() {
+        let _base = test_base_dir();
         let session_id = format!("{}-quota", test_session_id());
         let archive_dir = archive_dir(&session_id).unwrap();
         let _ = fs::remove_dir_all(&archive_dir);
         fs::create_dir_all(&archive_dir).unwrap();
 
-        // Pre-fill archive to exceed quota
-        let large_content = "x".repeat((MAX_ARCHIVE_BYTES as usize) + 1);
+        // Pre-fill archive to exceed quota. A sparse file reports the large
+        // length without allocating or writing 101MB of real data.
         let content_path = archive_dir.join("prefill.bin");
-        fs::write(&content_path, &large_content).unwrap();
+        let prefill = File::create(&content_path).unwrap();
+        prefill.set_len((MAX_ARCHIVE_BYTES as u64) + 1).unwrap();
 
         let result = OutputArchive::archive_tool_output(&session_id, "tool-quota", "small content");
         assert!(result.is_err());
         assert!(result.unwrap_err().to_string().contains("quota exceeded"));
+
+        cleanup(&session_id);
     }
 
     #[test]
     fn duplicate_skips_write() {
+        let _base = test_base_dir();
         let session_id = format!("{}-dup", test_session_id());
         let content = "same content";
 
@@ -448,10 +505,13 @@ mod tests {
             fs::metadata(&content_path).unwrap().len() as u64,
             content.len() as u64
         );
+
+        cleanup(&session_id);
     }
 
     #[test]
     fn manifest_tracking_counts_entries_and_bytes() {
+        let _base = test_base_dir();
         let session_id = format!("{}-manifest", test_session_id());
         let archive_dir = archive_dir(&session_id).unwrap();
         let _ = fs::remove_dir_all(&archive_dir);
@@ -466,5 +526,7 @@ mod tests {
 
         assert_eq!(manifest.entry_count, 3);
         assert_eq!(manifest.total_bytes, 27);
+
+        cleanup(&session_id);
     }
 }

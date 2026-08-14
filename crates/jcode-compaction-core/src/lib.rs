@@ -238,64 +238,29 @@ impl ContextProjection {
 
         // Start with all messages marked as Keep
         let mut decisions = vec![ProjectionDecision::Keep; messages.len()];
-        let mut summary_text = None;
         let mut estimated_tokens_saved = 0;
+
+        // [Slice 6 wired to Slice 7] Collect prune candidates and convert them
+        // into Placeholder projection decisions. Prune candidates already apply
+        // the protected-tail, cache-warm-suffix, protected-tool, and
+        // minimum-savings guards.
+        let candidates = collect_prune_candidates(messages, config, compaction_state);
+        for candidate in &candidates {
+            if candidate.message_index >= decisions.len() {
+                continue;
+            }
+            decisions[candidate.message_index] = ProjectionDecision::Placeholder {
+                reason: candidate.reason.clone(),
+                recall_ref: candidate.recall_ref.clone(),
+                saved_tokens: candidate.estimated_token_savings,
+            };
+            estimated_tokens_saved += candidate.estimated_token_savings;
+        }
+
+        // Count decisions for statistics
         let mut messages_kept = 0;
         let mut messages_projected = 0;
         let mut summary_references = 0;
-
-        // Calculate protected ranges based on config
-        let total_chars: usize = messages
-            .iter()
-            .map(|msg| content_char_count(&msg.content))
-            .sum();
-        let protect_tail_chars = config.protect_tail_tokens * CHARS_PER_TOKEN;
-        let cache_warm_chars = config.cache_warm_suffix_tokens * CHARS_PER_TOKEN;
-
-        // We'll protect the tail and reserve space for cache warming
-        let protected_suffix_chars = protect_tail_chars + cache_warm_chars;
-        let projection_limit_chars = if total_chars > protected_suffix_chars {
-            total_chars - protected_suffix_chars
-        } else {
-            0
-        };
-
-        // Tool pair protection: identify tool use/result pairs that should be kept together
-        let mut tool_use_indices = std::collections::HashMap::new();
-        let mut protected_pairs = std::collections::HashSet::new();
-
-        for (idx, msg) in messages.iter().enumerate() {
-            for block in &msg.content {
-                if let ContentBlock::ToolUse { id, .. } = block {
-                    tool_use_indices.insert(id.clone(), idx);
-                } else if let ContentBlock::ToolResult { tool_use_id, .. } = block {
-                    if let Some(&use_idx) = tool_use_indices.get(tool_use_id) {
-                        // Check if this tool pair should be protected
-                        if let Some(content_block) =
-                            messages.get(use_idx).and_then(|m| m.content.first())
-                        {
-                            if let ContentBlock::ToolUse { name, .. } = content_block {
-                                if config.protected_tools.contains(name) {
-                                    protected_pairs.insert(use_idx);
-                                    protected_pairs.insert(idx);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Simple projection strategy for Slice 6:
-        // 1. Protect tail and cache warming areas
-        // 2. Protect tool pairs
-        // 3. For now, just mark everything as Keep (placeholder for Slice 7 pruning logic)
-        // In Slice 7, we'll implement actual pruning based on token savings
-
-        // For Slice 6, we just return the basic structure without actual pruning
-        // The actual projection logic will be implemented in Slice 7
-
-        // Count decisions for statistics
         for decision in &decisions {
             match decision {
                 ProjectionDecision::Keep => messages_kept += 1,
@@ -306,7 +271,7 @@ impl ContextProjection {
 
         Self {
             decisions,
-            summary_text,
+            summary_text: None,
             estimated_tokens_saved,
             messages_kept,
             messages_projected,
@@ -349,15 +314,10 @@ pub fn collect_prune_candidates(
     // Key: (tool_name, canonicalized_input), Value: (message_index, turn_index)
     let mut tool_tracker: HashMap<(String, String), (usize, usize)> = HashMap::new();
 
-    // Track errored tool inputs for purging after N turns
-    // Key: tool_use_id, Value: (message_index, turn_index, has_purged_input)
-    let mut error_tracker: HashMap<String, (usize, usize, bool)> = HashMap::new();
+    // Track errored tool use ids so each one produces at most one candidate.
+    let mut errored_tool_uses: HashSet<String> = HashSet::new();
 
     // Calculate protected ranges
-    let total_chars: usize = messages
-        .iter()
-        .map(|msg| content_char_count(&msg.content))
-        .sum();
     let protect_tail_chars = config.protect_tail_tokens * CHARS_PER_TOKEN;
     let cache_warm_chars = config.cache_warm_suffix_tokens * CHARS_PER_TOKEN;
     let protected_suffix_chars = protect_tail_chars + cache_warm_chars;
@@ -367,14 +327,12 @@ pub fn collect_prune_candidates(
         let turn_idx = messages.len() - 1 - msg_idx; // 0 = newest turn
 
         // Check if this message is in the protected recent tail
-        let msg_chars = content_char_count(&msg.content);
         let chars_from_end: usize = messages[msg_idx + 1..]
             .iter()
             .map(|m| content_char_count(&m.content))
             .sum();
 
         let in_protected_tail = chars_from_end < protect_tail_chars;
-        let in_cache_warm_suffix = chars_from_end < protected_suffix_chars;
 
         // Skip if in protected recent tail
         if in_protected_tail {
@@ -382,7 +340,7 @@ pub fn collect_prune_candidates(
         }
 
         // Process content blocks
-        for (block_idx, block) in msg.content.iter().enumerate() {
+        for block in &msg.content {
             match block {
                 ContentBlock::ToolUse {
                     id, name, input, ..
@@ -435,20 +393,21 @@ pub fn collect_prune_candidates(
                     let tool_key = (name.clone(), canonical_input);
 
                     // Check for duplicates
-                    if let Some(&(prev_msg_idx, prev_turn_idx)) = tool_tracker.get(&tool_key) {
-                        // We found a duplicate - the older one is a candidate for pruning
-                        // But only if it's not protected and we have sufficient savings
-                        if !is_tool_pair_protected(messages, prev_msg_idx, config) {
-                            let old_msg = &messages[prev_msg_idx];
-                            let old_chars = content_char_count(&old_msg.content);
+                    if tool_tracker.contains_key(&tool_key) {
+                        // Iteration proceeds newest-first, so the tracker already
+                        // holds the NEWER occurrence. The current message (msg_idx)
+                        // is the OLDER duplicate and is the one we prune, keeping
+                        // the newest result visible in context.
+                        if !is_tool_pair_protected(messages, msg_idx, config) {
+                            let old_chars = content_char_count(&msg.content);
 
                             // Only consider if savings exceed minimum threshold
                             if old_chars / CHARS_PER_TOKEN >= config.min_prune_savings {
                                 // Create recall reference for the older message
-                                let recall_ref = format!("tool:{}", prev_msg_idx);
+                                let recall_ref = format!("tool:{}", msg_idx);
 
                                 candidates.push(PruneCandidate {
-                                    message_index: prev_msg_idx,
+                                    message_index: msg_idx,
                                     reason: "duplicate_tool".to_string(),
                                     recall_ref,
                                     estimated_token_savings: old_chars / CHARS_PER_TOKEN,
@@ -465,59 +424,49 @@ pub fn collect_prune_candidates(
                 }
                 ContentBlock::ToolResult {
                     tool_use_id,
-                    content,
                     is_error,
                     ..
                 } => {
                     // Check if this is an errored tool result
-                    if *is_error == Some(true) {
-                        // Track that we've seen the error result for this tool use
-                        if let Some(&(msg_idx, turn_idx, _)) = error_tracker.get(tool_use_id) {
-                            // Update the tracker to mark that we've seen the error
-                            error_tracker.insert(tool_use_id.clone(), (msg_idx, turn_idx, true));
-                        } else {
-                            // First time seeing this tool use - track it waiting for error
-                            error_tracker.insert(tool_use_id.clone(), (msg_idx, turn_idx, false));
-                        }
+                    if *is_error == Some(true) && errored_tool_uses.insert(tool_use_id.clone()) {
+                        // Number of turns that came AFTER the errored tool result.
+                        let turns_after = messages.len().saturating_sub(1 + msg_idx);
 
-                        // Check if we should purge the input (after N turns)
-                        // For now, we'll implement a simple version - in practice this would
-                        // check if we've seen N subsequent turns without needing to re-execute
-                        // For the MVP, we'll purge inputs for errors that are old enough
-                        if let Some(&(orig_msg_idx, orig_turn_idx, has_seen_error)) =
-                            error_tracker.get(tool_use_id)
-                        {
-                            if has_seen_error {
-                                // Calculate how many turns ago this occurred
-                                let turns_ago = turn_idx.saturating_sub(orig_turn_idx);
+                        // Default N=4 turns before purging errored inputs
+                        const ERROR_PURGE_TURNS: usize = 4;
 
-                                // Default N=4 turns before purging errored inputs
-                                const ERROR_PURGE_TURNS: usize = 4;
-
-                                if turns_ago >= ERROR_PURGE_TURNS {
-                                    // Find the original tool use message to purge its input
-                                    if let Some(tool_use_msg) = messages.get(orig_msg_idx) {
-                                        // Check if this tool use is protected
-                                        if !is_tool_pair_protected(messages, orig_msg_idx, config) {
-                                            // Calculate savings from purging input (keep just enough to identify the tool)
-                                            let original_chars =
-                                                content_char_count(&tool_use_msg.content);
-                                            // Estimate savings: we keep ~50 chars for tool identification, purge the rest
-                                            let estimated_savings =
-                                                original_chars.saturating_sub(50) / CHARS_PER_TOKEN;
-
-                                            if estimated_savings >= config.min_prune_savings {
-                                                // Create recall reference
-                                                let recall_ref = format!("tool:{}", orig_msg_idx);
-
-                                                candidates.push(PruneCandidate {
-                                                    message_index: orig_msg_idx,
-                                                    reason: "errored_input".to_string(),
-                                                    recall_ref,
-                                                    estimated_token_savings: estimated_savings,
-                                                });
+                        if turns_after >= ERROR_PURGE_TURNS {
+                            // Target the originating ToolUse message: purge its
+                            // INPUT content, keeping this ToolResult (with the
+                            // error message) intact so the model retains the
+                            // failure signal.
+                            if let Some(use_idx) = find_tool_use_index(messages, tool_use_id) {
+                                if !is_tool_pair_protected(messages, use_idx, config) {
+                                    let input_chars = messages
+                                        .get(use_idx)
+                                        .and_then(|m| m.content.first())
+                                        .map(|b| match b {
+                                            ContentBlock::ToolUse { input, .. } => {
+                                                input.to_string().len()
                                             }
-                                        }
+                                            _ => 0,
+                                        })
+                                        .unwrap_or(0);
+
+                                    // Keep ~40 chars to identify the tool/action,
+                                    // purge the rest of the input.
+                                    let estimated_savings =
+                                        input_chars.saturating_sub(40) / CHARS_PER_TOKEN;
+
+                                    if estimated_savings >= config.min_prune_savings {
+                                        let recall_ref = format!("tool:{}", use_idx);
+
+                                        candidates.push(PruneCandidate {
+                                            message_index: use_idx,
+                                            reason: "errored_input".to_string(),
+                                            recall_ref,
+                                            estimated_token_savings: estimated_savings,
+                                        });
                                     }
                                 }
                             }
@@ -532,17 +481,17 @@ pub fn collect_prune_candidates(
     // Filter out candidates that don't meet guards
     candidates.retain(|candidate| {
         // Check if still in protected tail (might have changed due to other pruning)
-        let msg_chars = content_char_count(&messages[candidate.message_index].content);
         let chars_from_end: usize = messages[candidate.message_index + 1..]
             .iter()
             .map(|m| content_char_count(&m.content))
             .sum();
 
-        let in_protected_tail = chars_from_end < protect_tail_chars;
         let in_cache_warm_suffix = chars_from_end < protected_suffix_chars;
 
-        // Skip if in protected recent tail
-        if in_protected_tail {
+        // [Slice 6 guard] Skip any candidate whose content lies inside the
+        // cache-warm suffix: it belongs to the warm cached prefix and pruning
+        // it would bust the provider prompt cache for little savings.
+        if in_cache_warm_suffix {
             return false;
         }
 
@@ -998,11 +947,7 @@ pub fn apply_context_projection(
                     tool_duration_ms: None,
                 });
             }
-            ProjectionDecision::SummaryReference {
-                summary_index,
-                spans_messages,
-                ..
-            } => {
+            ProjectionDecision::SummaryReference { .. } => {
                 // Add the summary message (only once)
                 if !summary_added {
                     if let Some(summary_text) = &projection.summary_text {
@@ -1974,7 +1919,7 @@ mod tests {
 
     #[test]
     fn test_context_projection_apply_with_placeholder() {
-        let mut config = ContextProjectionConfig::new();
+        let config = ContextProjectionConfig::new();
         // For Slice 6, we don't actually create placeholders yet, but we can test the structure
         let original_messages = vec![Message::user("Hello"), Message::user("World")];
         let projection = ContextProjection::compute(&original_messages, &config, &None);
@@ -2078,6 +2023,143 @@ mod tests {
         ];
         let candidates = collect_prune_candidates(&messages, &config, &None);
         assert!(candidates.iter().all(|c| c.reason != "superseded_read"));
+    }
+
+    fn bash_tool_use(id: &str, command: &str) -> Message {
+        Message {
+            role: Role::Assistant,
+            content: vec![ContentBlock::ToolUse {
+                id: id.to_string(),
+                name: "bash".to_string(),
+                input: serde_json::json!({"command": command}),
+                thought_signature: None,
+            }],
+            timestamp: None,
+            tool_duration_ms: None,
+        }
+    }
+
+    fn error_result_msg(id: &str, content: &str) -> Message {
+        Message {
+            role: Role::User,
+            content: vec![ContentBlock::ToolResult {
+                tool_use_id: id.to_string(),
+                content: content.to_string(),
+                is_error: Some(true),
+            }],
+            timestamp: None,
+            tool_duration_ms: None,
+        }
+    }
+
+    // [Block 1] Duplicate-tool pruning must prune the OLDER occurrence,
+    // keeping the newest result in context.
+    #[test]
+    fn test_duplicate_tool_prunes_older_keeps_newer() {
+        let config = ContextProjectionConfig::default();
+        let big = "x".repeat(400);
+        let messages = vec![
+            bash_tool_use("old", "ls -la"),
+            tool_result_msg("old", &big),
+            bash_tool_use("new", "ls -la"),
+            tool_result_msg("new", &big),
+        ];
+
+        let candidates = collect_prune_candidates(&messages, &config, &None);
+        let dups: Vec<_> = candidates
+            .iter()
+            .filter(|c| c.reason == "duplicate_tool")
+            .collect();
+        assert_eq!(dups.len(), 1, "expected one duplicate-tool candidate");
+        // Index 0 is the OLDER tool use; the newer one (index 2) must be kept.
+        assert_eq!(dups[0].message_index, 0);
+    }
+
+    // [Block 2] Errored tool inputs are purged after 4 subsequent turns; the
+    // candidate targets the ToolUse message (input), not the ToolResult.
+    #[test]
+    fn test_errored_input_purged_after_four_turns() {
+        let config = ContextProjectionConfig::default();
+        let long_cmd = "echo ".to_string() + &"y".repeat(400);
+        let mut messages = vec![
+            bash_tool_use("e1", &long_cmd),
+            error_result_msg("e1", "permission denied"),
+        ];
+        for i in 0..4 {
+            messages.push(Message::user(&format!("turn {i}")));
+        }
+
+        let candidates = collect_prune_candidates(&messages, &config, &None);
+        let errored: Vec<_> = candidates
+            .iter()
+            .filter(|c| c.reason == "errored_input")
+            .collect();
+        assert_eq!(errored.len(), 1, "expected one errored-input candidate");
+        // Index 0 is the ToolUse whose INPUT is purged; the error ToolResult
+        // (index 1) stays intact.
+        assert_eq!(errored[0].message_index, 0);
+        assert!(errored[0].estimated_token_savings > 0);
+    }
+
+    #[test]
+    fn test_errored_input_not_purged_before_four_turns() {
+        let config = ContextProjectionConfig::default();
+        let long_cmd = "echo ".to_string() + &"y".repeat(400);
+        let messages = vec![
+            bash_tool_use("e1", &long_cmd),
+            error_result_msg("e1", "permission denied"),
+            Message::user("turn 0"),
+            Message::user("turn 1"),
+        ];
+
+        let candidates = collect_prune_candidates(&messages, &config, &None);
+        assert!(candidates.iter().all(|c| c.reason != "errored_input"));
+    }
+
+    // [Block 7] Projection compute emits Placeholder decisions for prune
+    // candidates instead of keeping everything.
+    #[test]
+    fn test_context_projection_emits_placeholders_for_prune_candidates() {
+        let config = ContextProjectionConfig::default();
+        let content_v1 = "fn old() {}".repeat(100);
+        let content_v2 = "fn new() {}".repeat(100);
+        let messages = vec![
+            Message::user("start"),
+            read_tool_use("r1", "src/lib.rs", None),
+            tool_result_msg("r1", &content_v1),
+            read_tool_use("r2", "src/lib.rs", None),
+            tool_result_msg("r2", &content_v2),
+        ];
+
+        let projection = ContextProjection::compute(&messages, &config, &None);
+        // The superseded read's content-bearing result (index 2) is projected.
+        assert!(matches!(
+            projection.decisions[2],
+            ProjectionDecision::Placeholder { .. }
+        ));
+        assert!(projection.messages_projected >= 1);
+        assert!(projection.estimated_tokens_saved > 0);
+        // Newer content is kept.
+        assert!(matches!(projection.decisions[4], ProjectionDecision::Keep));
+    }
+
+    // [Block 6] Candidates inside the cache-warm suffix are skipped.
+    #[test]
+    fn test_cache_warm_suffix_guard_skips_candidates() {
+        let mut config = ContextProjectionConfig::default();
+        // Protect a huge suffix: every message sits in the warm prefix.
+        config.protect_tail_tokens = 0;
+        config.cache_warm_suffix_tokens = 10_000_000;
+        let big = "x".repeat(400);
+        let messages = vec![
+            bash_tool_use("old", "ls -la"),
+            tool_result_msg("old", &big),
+            bash_tool_use("new", "ls -la"),
+            tool_result_msg("new", &big),
+        ];
+
+        let candidates = collect_prune_candidates(&messages, &config, &None);
+        assert!(candidates.is_empty());
     }
 
     // [Slice 8] Tests for shake

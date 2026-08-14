@@ -1404,8 +1404,6 @@ impl CompactionManager {
     /// This is used when the active provider/model might have per-model
     /// threshold overrides.
     pub fn dynamic_config_for_model(&self, model: &str) -> crate::config::DynamicCompactionConfig {
-        use crate::config::DynamicCompactionConfig;
-        use jcode_config_types::ModelOverride;
         let overrides = self.compaction_config.dynamic.model_overrides.clone();
         let base = self.compaction_config.dynamic.clone();
 
