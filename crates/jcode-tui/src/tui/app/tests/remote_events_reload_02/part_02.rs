@@ -346,6 +346,7 @@ fn test_handle_server_event_dynamic_context_zones_confirms_shared_server_update(
         crate::protocol::ServerEvent::DynamicCompactionConfig {
             id: 8,
             config: crate::config::DynamicCompactionConfig {
+                model_overrides: vec![],
                 prepare_at: 0.45,
                 compact_at: 0.65,
                 rescue_at: 0.85,

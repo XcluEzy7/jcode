@@ -618,6 +618,10 @@ fn compaction_invalidates_kv_cache_baseline_and_stale_completion_cannot_restore_
         zone_before: None,
         zone_after: None,
         action_kind: None,
+        projected_results: None,
+        projected_tokens_saved: None,
+        recall_refs_created: None,
+        skip_reasons: None,
     });
     assert_ne!(app.kv_cache.cache_generation, old_generation);
     assert!(app.kv_cache.kv_cache_baseline.is_none());

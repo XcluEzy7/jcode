@@ -1786,6 +1786,7 @@ pub(super) fn parse_dynamic_context_zones(
     }
 
     let dynamic = crate::config::DynamicCompactionConfig {
+        model_overrides: vec![],
         prepare_at,
         compact_at,
         rescue_at,

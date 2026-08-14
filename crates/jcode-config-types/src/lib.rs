@@ -1,3 +1,4 @@
+#![allow(clippy::derivable_impls, clippy::collapsible_if)]
 use serde::{Deserialize, Serialize};
 
 mod display;

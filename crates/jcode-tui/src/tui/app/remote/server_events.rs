@@ -2726,6 +2726,10 @@ pub(in crate::tui::app) fn handle_server_event(
                 zone_before,
                 zone_after,
                 action_kind,
+                projected_results: None,
+                projected_tokens_saved: None,
+                recall_refs_created: None,
+                skip_reasons: None,
             });
             false
         }

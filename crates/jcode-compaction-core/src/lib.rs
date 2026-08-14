@@ -1,3 +1,9 @@
+#![allow(
+    clippy::collapsible_if,
+    clippy::collapsible_match,
+    clippy::map_entry,
+    clippy::unnecessary_sort_by
+)]
 use jcode_message_types::{ContentBlock, Message, Role};
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};

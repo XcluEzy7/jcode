@@ -1,6 +1,11 @@
 //! Session-private archive for pre-cap tool output.
 //!
 //! Slice 4: Raw-output archive contract (Option B)
+#![allow(
+    clippy::collapsible_if,
+    clippy::redundant_ok,
+    clippy::needless_borrows_for_generic_args
+)]
 //!
 //! When tool output exceeds 512KB, it's truncated to protect the remote protocol,
 //! session history, and prompt cache. This module captures the full content before
@@ -212,7 +217,7 @@ impl OutputArchive {
             let entry = entry?;
             let path = entry.path();
             if path.is_file() {
-                if let Some(metadata) = entry.metadata().ok() {
+                if let Ok(metadata) = entry.metadata() {
                     total += metadata.len();
                 }
             }
