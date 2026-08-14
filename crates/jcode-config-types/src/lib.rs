@@ -98,33 +98,37 @@ impl ModelOverride {
     /// Validates the override's thresholds (if set) against the strict
     /// 0 < prepare < compact < rescue < 1 ordering.
     pub fn validate(&self) -> Result<(), String> {
-        let thresholds = [self.prepare_at, self.compact_at, self.rescue_at]
+        // Each provided threshold must be finite and inside (0, 1).
+        for threshold in [self.prepare_at, self.compact_at, self.rescue_at]
             .into_iter()
-            .filter_map(|v| v)
-            .collect::<Vec<_>>();
-
-        for &threshold in &thresholds {
+            .flatten()
+        {
             if !threshold.is_finite() {
                 return Err("model override thresholds must be finite".to_string());
             }
-        }
-
-        let mut sorted: Vec<_> = thresholds.iter().cloned().collect();
-        sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
-
-        if sorted.len() >= 2 && sorted[0] <= 0.0 {
-            return Err(
-                "model override thresholds must satisfy 0 < prepare < compact < rescue < 1"
-                    .to_string(),
-            );
-        }
-
-        if sorted.len() >= 3 {
-            if sorted[1] >= sorted[2] {
+            if threshold <= 0.0 || threshold >= 1.0 {
                 return Err(
                     "model override thresholds must satisfy 0 < prepare < compact < rescue < 1"
                         .to_string(),
                 );
+            }
+        }
+
+        // Ordering applies in the fields' named positions, only between
+        // thresholds that are both set (unset fields inherit global defaults).
+        let pairs = [
+            (self.prepare_at, self.compact_at),
+            (self.compact_at, self.rescue_at),
+            (self.prepare_at, self.rescue_at),
+        ];
+        for (lower, upper) in pairs {
+            if let (Some(lower), Some(upper)) = (lower, upper) {
+                if lower >= upper {
+                    return Err(
+                        "model override thresholds must satisfy 0 < prepare < compact < rescue < 1"
+                            .to_string(),
+                    );
+                }
             }
         }
 
@@ -144,7 +148,15 @@ pub struct DynamicCompactionOverride {
 impl DynamicCompactionOverride {
     /// Creates a new override set from a base config and list of model overrides.
     pub fn new(base: DynamicCompactionConfig, overrides: Vec<ModelOverride>) -> Self {
-        Self { base, overrides }
+        // Overrides may be carried either on the base config's
+        // `model_overrides` field or passed explicitly; both are consulted,
+        // with explicitly passed overrides searched first.
+        let mut all_overrides = overrides;
+        all_overrides.extend(base.model_overrides.iter().cloned());
+        Self {
+            base,
+            overrides: all_overrides,
+        }
     }
 
     /// Returns the effective config for a given model identity.
@@ -558,7 +570,8 @@ impl CrossProviderFailoverMode {
 }
 
 /// [slice 6] Configuration for context projection behavior.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
 pub struct ContextProjectionConfig {
     /// Number of tokens to protect at the tail of the context (never project).
     pub protect_tail_tokens: usize,
@@ -570,6 +583,18 @@ pub struct ContextProjectionConfig {
     pub cache_warm_suffix_tokens: usize,
     /// Idle flush timeout in milliseconds.
     pub idle_flush_ms: u64,
+}
+
+impl Default for ContextProjectionConfig {
+    fn default() -> Self {
+        Self {
+            protect_tail_tokens: 0,
+            min_prune_savings: 64,
+            protected_tools: Vec::new(),
+            cache_warm_suffix_tokens: 0,
+            idle_flush_ms: 5000,
+        }
+    }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -1862,13 +1887,22 @@ mod dynamic_compaction_tests {
         };
         assert!(invalid_order.validate().is_err());
 
-        let invalid_order2 = ModelOverride {
+        // Strictly increasing thresholds inside (0, 1) are valid.
+        let valid_order = ModelOverride {
             model: "test".to_string(),
             prepare_at: Some(0.20),
             compact_at: Some(0.30),
             rescue_at: Some(0.40),
         };
-        assert!(invalid_order2.validate().is_err());
+        assert!(valid_order.validate().is_ok());
+
+        // An out-of-range upper threshold is invalid.
+        let out_of_range = ModelOverride {
+            model: "test".to_string(),
+            rescue_at: Some(1.0),
+            ..Default::default()
+        };
+        assert!(out_of_range.validate().is_err());
     }
 
     #[test]

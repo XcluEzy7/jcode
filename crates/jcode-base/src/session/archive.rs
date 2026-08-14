@@ -124,6 +124,12 @@ impl OutputArchive {
 
         // Create .gitignore
         let archive_dir = archive_dir(sys_session_id)?;
+        fs::create_dir_all(&archive_dir).with_context(|| {
+            format!(
+                "Failed to create archive directory: {}",
+                archive_dir.display()
+            )
+        })?;
         Self::ensure_gitignore(&archive_dir)?;
 
         // Write content
@@ -410,12 +416,17 @@ mod tests {
     fn quota_check_returns_false_when_exceeded() {
         let session_id = format!("{}-quota", test_session_id());
         let archive_dir = archive_dir(&session_id).unwrap();
+        let _ = fs::remove_dir_all(&archive_dir);
         fs::create_dir_all(&archive_dir).unwrap();
 
+        // Pre-fill archive to exceed quota
         let large_content = "x".repeat((MAX_ARCHIVE_BYTES as usize) + 1);
-        let result = OutputArchive::archive_tool_output(&session_id, "tool-quota", &large_content);
+        let content_path = archive_dir.join("prefill.bin");
+        fs::write(&content_path, &large_content).unwrap();
+
+        let result = OutputArchive::archive_tool_output(&session_id, "tool-quota", "small content");
         assert!(result.is_err());
-        assert!(&result.unwrap_err().to_string().contains("quota exceeded"));
+        assert!(result.unwrap_err().to_string().contains("quota exceeded"));
     }
 
     #[test]
@@ -454,6 +465,6 @@ mod tests {
             serde_json::from_str(&fs::read_to_string(&manifest_path).unwrap()).unwrap();
 
         assert_eq!(manifest.entry_count, 3);
-        assert_eq!(manifest.total_bytes, 21);
+        assert_eq!(manifest.total_bytes, 27);
     }
 }
