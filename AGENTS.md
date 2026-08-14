@@ -68,6 +68,8 @@ your setup on a new machine, copy these files and re-login for OAuth providers.
 - `config.toml`: all settings: keybindings, display preferences, provider
   options, agents/swarm config, websearch, safety, notifications, compaction,
   ambient, and launch hotkeys.
+- `hooks/`: lifecycle hook scripts (e.g. `herdr_agent_state.py` for Herdr
+  terminal integration; see [docs/HERDR.md](docs/HERDR.md))
 - `mcp.json`: global MCP server definitions
 - `memory/`: dense retrieval vectors and memory entries (optional to copy)
 - `openai-auth.json`: OpenAI OAuth tokens (machine-bound; re-login instead)
@@ -111,6 +113,7 @@ memory_embedding_backend = "synthetic"
 # Copy core config and MCP servers
 cp ~/.jcode/config.toml newmachine:~/.jcode/config.toml
 cp ~/.jcode/mcp.json   newmachine:~/.jcode/mcp.json
+cp -r ~/.jcode/hooks/  newmachine:~/.jcode/hooks/
 cp -r ~/.config/jcode/ newmachine:~/.config/jcode/
 
 # Copy memory vectors if desired

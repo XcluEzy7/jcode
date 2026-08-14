@@ -1,81 +1,161 @@
-# Herdr integration contract
+# Herdr integration
 
-Jcode has built-in terminal routing for Herdr. When a headed session launch is requested from a client with `HERDR_ENV=1` and `HERDR_PANE_ID`, Jcode splits the calling pane to the right, focuses the new pane, and starts the resumed Jcode session there. `HERDR_BIN_PATH` is honored when present.
+Jcode has native Herdr terminal integration. When running inside a Herdr
+pane, jcode reports agent state (working/idle) and session identity to
+Herdr's socket API so Herdr can track jcode panes alongside codex, omp,
+claude, and other supported agents.
 
-This covers visible swarm spawns, resume-in-new-terminal, self-development launches, and restart restores because they all use the shared terminal launcher. A configured `[terminal].spawn_hook` still takes precedence.
+## What works today
 
-## Current compatibility
+- **Terminal routing**: headed session launches split the calling Herdr pane
+  to the right, focus the new pane, and start the resumed session there.
+  `HERDR_BIN_PATH` is honored when present. This covers visible swarm
+  spawns, resume-in-new-terminal, self-development launches, and restart
+  restores.
+- **Env forwarding**: jcode forwards `HERDR_ENV`, `HERDR_SOCKET_PATH`,
+  `HERDR_PANE_ID`, `HERDR_TAB_ID`, `HERDR_WORKSPACE_ID`, `HERDR_BIN_PATH`,
+  `HERDR_SESSION`, and `HERDR_AGENT` from the requesting client to
+  server-side spawn and focus paths.
+- **Mermaid detection**: jcode recognizes Herdr as a masking terminal
+  multiplexer for Mermaid graphics capability detection.
+- **Agent state reporting**: the bundled `scripts/herdr_agent_state.py`
+  hook adapter translates jcode lifecycle hooks into Herdr socket messages:
+  - `session_start` → `pane.report_agent_session` (registers the session)
+  - `turn_start` → `pane.report_agent` with `state=working`
+  - `turn_end` → `pane.report_agent` with `state=idle`
+  - `session_end` → `pane.release_agent` (releases tracking)
+- **Session restore**: Herdr restores a jcode session with
+  `jcode --resume <session-id>`. Jcode session IDs are opaque strings that
+  fit Herdr's ID-based session reference model.
 
-Jcode already:
+## Setup
 
-- forwards `HERDR_ENV`, `HERDR_SOCKET_PATH`, `HERDR_PANE_ID`, `HERDR_TAB_ID`, `HERDR_WORKSPACE_ID`, `HERDR_BIN_PATH`, `HERDR_SESSION`, and `HERDR_AGENT` from the requesting client to server-side spawn and focus paths;
-- recognizes Herdr as a masking terminal multiplexer for Mermaid graphics capability detection;
-- exports stable lifecycle observer hooks for `session_start`, `session_end`, `turn_start`, and `turn_end`;
-- exports `JCODE_HOOK_SESSION_ID`, `JCODE_HOOK_CWD`, event fields, and a JSON `JCODE_HOOK_PAYLOAD`;
-- resumes a native session with `jcode --resume <session-id>`.
+### 1. Copy the hook adapter
 
-## Recommended first Herdr integration
+```bash
+mkdir -p ~/.jcode/hooks
+cp scripts/herdr_agent_state.py ~/.jcode/hooks/
+chmod +x ~/.jcode/hooks/herdr_agent_state.py
+```
 
-The initial upstream Herdr integration should provide **native session identity plus screen-manifest state**, matching Herdr's Claude Code and Codex model. Jcode's current hooks reliably identify session and turn boundaries, but do not yet provide a complete authoritative `blocked` lifecycle. Reporting only `working` and `idle` as lifecycle authority would suppress Herdr's screen fallback and make approval/question detection worse.
+### 2. Wire the hooks in config.toml
 
-On Jcode `session_start`, the Herdr hook should send one newline-delimited JSON request to `HERDR_SOCKET_PATH`:
+```toml
+[hooks]
+session_start = "~/.jcode/hooks/herdr_agent_state.py"
+session_end   = "~/.jcode/hooks/herdr_agent_state.py"
+turn_start    = "~/.jcode/hooks/herdr_agent_state.py"
+turn_end      = "~/.jcode/hooks/herdr_agent_state.py"
+```
+
+Or use env overrides (useful for testing without editing config):
+
+```bash
+export JCODE_HOOK_SESSION_START=~/.jcode/hooks/herdr_agent_state.py
+export JCODE_HOOK_SESSION_END=~/.jcode/hooks/herdr_agent_state.py
+export JCODE_HOOK_TURN_START=~/.jcode/hooks/herdr_agent_state.py
+export JCODE_HOOK_TURN_END=~/.jcode/hooks/herdr_agent_state.py
+```
+
+### 3. Verify
+
+After starting a jcode session inside Herdr, check that Herdr sees it:
+
+```bash
+herdr agent list
+```
+
+The jcode pane should appear with `agent: "jcode"` and a state of
+`working` or `idle`.
+
+## How it works
+
+Jcode fires lifecycle observer hooks at well-defined points. The hooks are
+detached, fire-and-forget processes that receive `JCODE_HOOK_*` env vars
+describing the event. The adapter script reads these vars and sends one
+newline-delimited JSON request to `HERDR_SOCKET_PATH`.
+
+Jcode's `with_client_terminal_env` ensures each hook process inherits the
+correct `HERDR_PANE_ID` and `HERDR_SOCKET_PATH` from the client pane, not
+the shared server. This means concurrent jcode sessions in different Herdr
+panes each report to their own pane.
+
+### Hook event env vars
+
+| Env var | Description |
+|---------|-------------|
+| `JCODE_HOOK_EVENT` | `turn_start`, `turn_end`, `session_start`, `session_end` |
+| `JCODE_HOOK_SESSION_ID` | Session ID (opaque string) |
+| `JCODE_HOOK_CWD` | Session working directory |
+| `JCODE_HOOK_SOURCE` | `chat`, `create`, `attach`, `resume`, `close` |
+| `JCODE_HOOK_STATUS` | `ok` or `error` (turn_end only) |
+| `JCODE_HOOK_MODEL` | Provider model name |
+| `JCODE_HOOK_ERROR` | Error text (turn_end with status=error only) |
+| `JCODE_HOOK_PAYLOAD` | JSON mirror of all fields |
+
+### Herdr socket protocol
+
+The adapter sends these JSON requests over `HERDR_SOCKET_PATH`:
 
 ```json
-{
-  "id": "herdr:jcode:<unique-request-id>",
-  "method": "pane.report_agent_session",
-  "params": {
-    "pane_id": "<HERDR_PANE_ID>",
-    "source": "herdr:jcode",
-    "agent": "jcode",
-    "seq": 1,
-    "agent_session_id": "<JCODE_HOOK_SESSION_ID>",
-    "session_start_source": "startup"
-  }
-}
+{"id":"herdr:jcode:session:...","method":"pane.report_agent_session","params":{
+  "pane_id":"<HERDR_PANE_ID>","source":"herdr:jcode","agent":"jcode",
+  "seq":<nanos>,"agent_session_id":"<JCODE_HOOK_SESSION_ID>",
+  "session_start_source":"startup"}}
 ```
 
-The sequence must be monotonically increasing for the source. Map Jcode hook sources as follows where possible:
-
-- `create` or `attach` to `startup`
-- `resume` to `resume`
-
-Herdr should restore the session with:
-
-```text
-jcode --resume <agent_session_id>
+```json
+{"id":"herdr:jcode:working:...","method":"pane.report_agent","params":{
+  "pane_id":"<HERDR_PANE_ID>","source":"herdr:jcode","agent":"jcode",
+  "state":"working","seq":<nanos>,"agent_session_id":"<JCODE_HOOK_SESSION_ID>"}}
 ```
 
-Jcode session IDs are opaque strings and fit Herdr's ID-based session reference model. No transcript path is needed.
+```json
+{"id":"herdr:jcode:release:...","method":"pane.release_agent","params":{
+  "pane_id":"<HERDR_PANE_ID>","source":"herdr:jcode","agent":"jcode",
+  "seq":<nanos>}}
+```
 
-## Required Herdr-side work
+The `seq` field is a monotonically increasing nanosecond timestamp. The
+`source` field is always `"herdr:jcode"` so Herdr can attribute reports.
 
-A first-class integration cannot be shipped only as a remote detection manifest. Herdr currently hard-codes known agent kinds, official session sources, restore commands, and install targets. The upstream implementation needs:
+### Source mapping
 
-1. Add `jcode` to `IntegrationTarget`, CLI parsing, labels, command discovery, recommendations, status, install, and uninstall handling.
-2. Install a config-safe Jcode session hook adapter without overwriting an existing user hook. If Herdr cannot safely compose the single Jcode hook command, coordinate a small multi-hook or native-emitter addition in Jcode first.
-3. Accept `("herdr:jcode", "jcode")` as an official session source.
-4. Persist its ID session reference and map it to `jcode --resume <id>` during restore.
-5. Add Jcode process detection and a bundled screen manifest for idle, working, and blocked UI states.
-6. Keep screen-manifest detection authoritative until Jcode exposes complete blocked, approval-result, interrupt, and exit transitions.
-7. Add integration versioning, replacement-source handling, schema/UI wiring, install/uninstall tests, restore-plan tests, detection fixtures, and documentation.
+Jcode `session_start` sources map to Herdr `session_start_source` values:
 
-Relevant upstream files as of Herdr commit `eacea2daf0b72973173b728936b27478374f2cd2`:
+| Jcode source | Herdr session_start_source |
+|--------------|---------------------------|
+| `create` | `startup` |
+| `attach` | `startup` |
+| `resume` | `resume` |
 
-- `src/integration/{mod.rs,registry.rs,targets.rs,actions.rs,version.rs}`
-- `src/integration/assets/`
-- `src/api/schema/integrations.rs`
-- `src/agent_resume.rs`
-- `src/detect/mod.rs`
-- `src/terminal/state.rs`
+## Limitations
 
-## Future full lifecycle authority
+The current integration reports `working` and `idle` states. It does not
+report `blocked` (e.g. waiting for tool approval or user input) because
+jcode's hooks do not yet expose permission/question blocking as discrete
+events. Herdr's screen-manifest detection remains authoritative for
+`blocked` state until jcode adds explicit blocked/unblocked hooks.
 
-A later Jcode/Herdr protocol can report `working`, `idle`, `blocked`, and `unknown` through `pane.report_agent`, then call `pane.release_agent` on process exit. Do not enable this authority from turn hooks alone. It needs explicit Jcode events for permission/question blocking, approval resolution, cancellation/interrupt, reconnect/reload transfer, and abnormal termination so Herdr never displays a stale working or idle state.
+Future hooks that would enable full lifecycle authority:
 
-Official references:
+- Permission approval requested / resolved
+- User question asked / answered
+- Interrupt / cancellation
+- Reconnect / reload transfer
+- Abnormal termination
 
-- <https://herdr.dev/docs/integrations/>
-- <https://herdr.dev/docs/socket-api/>
-- <https://herdr.dev/docs/agents/>
-- <https://herdr.dev/docs/session-state/>
+## Config portability
+
+When migrating to a new machine, the hook adapter is part of the repo
+(`scripts/herdr_agent_state.py`). Copy it to `~/.jcode/hooks/` and add the
+hook entries to `config.toml`. See the [Config Portability](../AGENTS.md)
+section in the root AGENTS.md for the full migration checklist.
+
+## References
+
+- [Herdr integrations](https://herdr.dev/docs/integrations/)
+- [Herdr socket API](https://herdr.dev/docs/socket-api/)
+- [Herdr agents](https://herdr.dev/docs/agents/)
+- [Herdr session state](https://herdr.dev/docs/session-state/)
+- [Firstmate Herdr backend](https://github.com/kunchenguid/firstmate/blob/main/docs/herdr-backend.md)

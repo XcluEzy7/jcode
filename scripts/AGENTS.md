@@ -22,6 +22,12 @@ hooks, workflows, or ad hoc scripts. `prek` and GitHub Actions call the same
   `check_swallowed_error_budget.py` — ratcheting budget scripts. Each accepts
   `--update` to rebaseline.
 - `install.sh` / `install_release.sh` / `install.ps1` — channel install scripts.
+- `herdr_agent_state.py` — Herdr agent state hook adapter. Translates jcode
+  lifecycle hooks (`session_start`, `turn_start`, `turn_end`, `session_end`)
+  into Herdr socket messages (`pane.report_agent_session`,
+  `pane.report_agent`, `pane.release_agent`). Users copy this to
+  `~/.jcode/hooks/` and wire it in `[hooks]` in config.toml. See
+  [docs/HERDR.md](../docs/HERDR.md).
 - Do not duplicate quality commands in CI workflows; reference `just` recipes.
 
 ## Work Guidance

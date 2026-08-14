@@ -555,6 +555,15 @@ swarm_max_concurrent_agents = 32
 # Runs when a session closes normally. Extra: JCODE_HOOK_SOURCE ("close").
 # session_end = ""
 #
+# Herdr terminal integration: when running inside Herdr, wire all four
+# lifecycle hooks to the bundled adapter script so Herdr can track jcode
+# panes natively (working/idle). Copy scripts/herdr_agent_state.py to
+# ~/.jcode/hooks/ and uncomment:
+# session_start = "~/.jcode/hooks/herdr_agent_state.py"
+# session_end = "~/.jcode/hooks/herdr_agent_state.py"
+# turn_start = "~/.jcode/hooks/herdr_agent_state.py"
+# turn_end = "~/.jcode/hooks/herdr_agent_state.py"
+#
 # Gate hook before every tool call. Receives JCODE_HOOK_TOOL_NAME and the tool
 # input JSON on stdin (truncated copy in JCODE_HOOK_TOOL_INPUT). Exit 0 allows
 # the call; exit 2 blocks it and stderr is shown to the model as the error;
