@@ -21,11 +21,8 @@ A single agent working alone does not need a workspace.
 Each agent gets its own workspace with a descriptive label:
 
 ```bash
-# jj (colocated repo)
+# jj (default)
 jj workspace create <agent-label> ../jcode-<agent-label>
-
-# plain git equivalent
-git worktree add ../jcode-<agent-label> -b solu-jcode-<agent-label>
 ```
 
 Examples:
@@ -39,8 +36,106 @@ The workspace directory should be a sibling of the main repo, not inside it.
 ## Branch naming
 
 - Parent branch: `solu-jcode`
-- Child branches: `solu-jcode-<agent-label>` (e.g. `solu-jcode-tui-refactor`)
+- Child bookmarks: `solu-jcode-<agent-label>` (e.g. `solu-jcode-tui-refactor`)
 - The agent-label should match the workspace name for traceability
+- In jj, branches are bookmarks; use `jj bookmark create` not `git branch`
+
+## Commit attribution
+
+Every commit by a subagent must include an `Agent:` trailer so commits are
+traceable to the agent that made them. The coordinator does not use the trailer.
+
+### Format
+
+```bash
+jj describe -m "feat: add context recall tool
+
+Agent: duckling"
+```
+
+### Querying
+
+```bash
+# All commits by a specific agent
+jj log -r 'description("Agent: duckling")'
+
+# Git equivalent
+git log --grep='Agent: duckling'
+```
+
+### Rules
+
+- The coordinator (root session) never uses the trailer
+- Subagents always include the trailer, even for doc-only changes
+- The agent label must match the workspace name
+- If an agent makes multiple commits in one session, each gets the trailer
+
+## Commit granularity
+
+One commit per logical change, not per file. The goal is reviewable, revertible
+commits that each tell a self-contained story.
+
+### Good
+
+- `feat: add DynamicCompactionConfig type with validation` — one concept
+- `test: add protocol roundtrip for dynamic compaction config` — one test group
+- `docs: initialize DOX framework hierarchy` — one doc initiative
+
+### Bad
+
+- 15 commits each touching one file of the same feature — noise, not signal
+- One giant commit with 31 files — hard to review, hard to revert
+- Splitting a struct definition from its impl just to keep commits small
+
+### Rule of thumb
+
+If a reviewer reading the commit message alone can understand what changed and
+why, without reading the diff, the commit is the right size. If the message
+needs to say "and also..." more than once, split it.
+
+## jj GitOps workflow
+
+This repo uses jj as the default VCS in colocated mode (jj + git interop).
+
+### Subagent workflow
+
+```bash
+# 1. Coordinator creates workspace and bookmark
+jj workspace create duckling ../jcode-duckling
+cd ../jcode-duckling
+jj bookmark set solu-jcode-duckling -r @-
+
+# 2. Subagent works and commits with attribution
+jj describe -m "feat: add provider metadata struct
+
+Agent: duckling"
+jj new -m "test: add provider metadata roundtrip tests
+
+Agent: duckling"
+
+# 3. Subagent pushes
+jj bookmark push solu-jcode-duckling
+
+# 4. Coordinator merges back
+cd ../jcode  # main workspace
+jj bookmark pull solu-jcode-duckling
+jj new solu-jcode @-  # new change on top
+jj absorb  # or manual squash/rebase as needed
+
+# 5. Coordinator runs quality gate
+just quality
+
+# 6. Coordinator pushes merged result
+git push origin solu-jcode
+```
+
+### Coordinator merge rules
+
+- Use `jj squash` or `jj absorb` to consolidate subagent commits when they are
+  too granular (multiple commits for one concept)
+- Use `jj split` to break up a subagent commit that mixes concerns
+- After all merges, run `just quality` before pushing
+- Only the coordinator updates ratchet budgets and pushes to `origin/solu-jode`
 
 ## File ownership
 
@@ -78,13 +173,17 @@ the coordinator after merging all child branches, not by individual agents.
 
 ## Merge strategy
 
-The coordinator owns the merge:
+The coordinator owns the merge. With jj:
 
 ```bash
-# After all agents complete and push their child branches
-git checkout solu-jcode
-git merge solu-jcode-<agent-label-1>
-git merge solu-jcode-<agent-label-2>
+# After all subagents complete and push their bookmarks
+# Pull all subagent bookmarks
+jj bookmark pull solu-jcode-duckling
+jj bookmark pull solu-jcode-kikazaru
+
+# Merge into main bookmark
+jj new solu-jcode @-
+jj absorb  # auto-absorb subagent changes into appropriate commits
 
 # Resolve any conflicts at the coordinator level
 # Run full quality gate after all merges
@@ -92,6 +191,9 @@ just quality
 
 # Rebaseline ratchets if needed
 scripts/check_guardrails.sh --fix
+
+# Push merged result
+git push origin solu-jcode
 ```
 
 ### Merge order
@@ -103,15 +205,14 @@ scripts/check_guardrails.sh --fix
 
 ## Cleanup
 
-After a child branch is merged:
+After a child bookmark is merged:
 
 ```bash
-# jj
+# Forget the workspace
 jj workspace forget <agent-label>
 
-# plain git
-git worktree remove ../jcode-<agent-label>
-git branch -d solu-jcode-<agent-label>
+# Delete the child bookmark
+jj bookmark delete solu-jcode-<agent-label>
 ```
 
 Do not forget a workspace while an agent is still using it.
@@ -132,6 +233,12 @@ workspaces manually before spawning workers.
 
 - **Multiple agents in the same tree**: Causes index locks, hook failures, lost
   work. Always use workspaces.
+- **Missing Agent: trailer**: A subagent commit without the trailer is
+  untraceable. Always include it.
+- **Micro-commits**: Splitting a single concept across multiple commits just
+  to keep them small creates noise. One commit per logical change.
+- **Mega-commits**: One commit touching 31 files across 5 modules is hard to
+  review and revert. Split by concept, not by file.
 - **Auto-merging shared files**: Conflicts in shared files (wire.rs, mod.rs,
   commands.rs) require human or coordinator review.
 - **Ratchet updates per agent**: Each agent updating ratchets independently

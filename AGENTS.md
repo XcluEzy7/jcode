@@ -17,7 +17,9 @@
   `selfdev build-reload`. `just` does not replace coordinated self-development activation.
   See [`scripts/`](scripts/AGENTS.md) for build helpers and guardrail scripts.
 - When multiple agents work on the same branch, each must use its own
-  [workspace](docs/dev/MULTI_AGENT_WORKSPACE_POLICY.md) to avoid working tree conflicts.
+  [workspace](docs/dev/MULTI_AGENT_WORKSPACE_POLICY.md) and include an `Agent:`
+  trailer in commit messages to avoid working tree conflicts and ensure
+  traceability.
 
 ## Install Notes
 - `~/.local/bin/jcode` is the launcher symlink used from `PATH`.
