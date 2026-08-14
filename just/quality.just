@@ -4,6 +4,7 @@ fmt:
     cargo fmt --all
 
 fmt-check:
+    python3 scripts/test_check_module_files.py
     python3 scripts/check_module_files.py
     cargo fmt --all -- --check
 

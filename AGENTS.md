@@ -7,6 +7,9 @@
   maintainer and the user explicitly asks you to integrate it. Only work from your branch
   and its base (e.g. `main`) otherwise. Never integrate branches owned by non-maintainers
   or other agents yourself; tell the user and let them decide how to proceed.
+- **Use Jujutsu for repository state** - This repository is managed by Jujutsu. Checks and
+  scripts must use `jj` for workspace roots, file listings, and repository operations rather
+  than assuming a colocated `.git` directory or calling raw Git for repository state.
 - `just` is the canonical repository command interface. After editing, run targeted tests,
   then `just check-fast`, and run `just quality` before presenting work as complete.
   See [`just/`](just/AGENTS.md) for the recipe module layout.

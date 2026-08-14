@@ -20,7 +20,8 @@ Existing gates catch it only slowly or confusingly:
 - `cargo check` reports E0583, but only after a full dependency build.
 
 This runs in well under a second over the source tree with no compiler, so it
-can also serve as a pre-commit/pre-push check.
+can also serve as a pre-commit/pre-push check. This repository is managed by
+Jujutsu, so file discovery uses the Jujutsu working-copy revision directly.
 """
 
 from __future__ import annotations
@@ -37,16 +38,33 @@ MOD_DECL = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_
 PATH_ATTR = re.compile(r'#\s*\[\s*path\s*=\s*"([^"]+)"\s*\]')
 
 
+def command_output(command: list[str], cwd: Path | None = None) -> str:
+    """Run a Jujutsu command and return its stdout."""
+    try:
+        return subprocess.run(
+            command,
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+    except FileNotFoundError as error:
+        raise RuntimeError("jj is required to run this repository check") from error
+    except subprocess.CalledProcessError as error:
+        command_text = " ".join(command)
+        raise RuntimeError(f"Jujutsu command failed: {command_text}") from error
+
+
 def tracked_rust_files(repo_root: Path) -> list[Path]:
-    """Every tracked .rs file, so untracked scratch files never fail the gate."""
-    out = subprocess.run(
-        ["git", "ls-files", "-z", "*.rs"],
-        cwd=repo_root,
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout
-    return [repo_root / name for name in out.split("\0") if name]
+    """Return Rust files present in the current Jujutsu working-copy revision."""
+    jj_output = command_output(
+        ["jj", "file", "list", "--revision", "@"], cwd=repo_root
+    )
+    return [
+        repo_root / name
+        for name in jj_output.splitlines()
+        if name.endswith(".rs")
+    ]
 
 
 def resolves(source: Path, module: str, path_override: str | None) -> bool:
@@ -67,23 +85,25 @@ def resolves(source: Path, module: str, path_override: str | None) -> bool:
     return any(c.exists() for c in candidates)
 
 
-def repo_root_from_git() -> Path:
-    """Resolve the repo from git rather than from this file's location, so the
-    script works when copied elsewhere (e.g. into a hook directory)."""
-    out = subprocess.run(
-        ["git", "rev-parse", "--show-toplevel"],
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout.strip()
-    return Path(out)
+def repo_root_from_jj() -> Path:
+    """Resolve the workspace root from Jujutsu."""
+    output = command_output(["jj", "root"])
+    if not output.strip():
+        raise RuntimeError("jj root returned an empty workspace path")
+    return Path(output.strip())
 
 
 def main() -> int:
-    repo_root = repo_root_from_git()
+    try:
+        repo_root = repo_root_from_jj()
+        sources = tracked_rust_files(repo_root)
+    except RuntimeError as error:
+        print(f"check_module_files: {error}", file=sys.stderr)
+        return 2
+
     missing: list[str] = []
 
-    for source in tracked_rust_files(repo_root):
+    for source in sources:
         try:
             lines = source.read_text(encoding="utf-8").splitlines()
         except (OSError, UnicodeDecodeError):

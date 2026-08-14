@@ -21,6 +21,8 @@ hooks, workflows, or ad hoc scripts. `prek` and GitHub Actions call the same
 - `check_code_size_budget.py` / `check_test_size_budget.py` /
   `check_swallowed_error_budget.py` — ratcheting budget scripts. Each accepts
   `--update` to rebaseline.
+- `check_module_files.py` — fast Rust module-resolution guardrail. It uses Jujutsu
+  (`jj root` and `jj file list`) because this repository is not Git-colocated.
 - `install.sh` / `install_release.sh` / `install.ps1` — channel install scripts.
 - `herdr_agent_state.py` — Herdr agent state hook adapter. Translates jcode
   lifecycle hooks (`session_start`, `turn_start`, `turn_end`, `session_end`)
