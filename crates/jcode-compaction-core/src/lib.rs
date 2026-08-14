@@ -387,6 +387,49 @@ pub fn collect_prune_candidates(
                 ContentBlock::ToolUse {
                     id, name, input, ..
                 } => {
+                    // [Slice 7] Superseded read detection: track read/agentgrep
+                    // operations by normalized file path. Iterating newest-first,
+                    // when we see an older read of a path that a newer
+                    // selector-free read already covered, the older read's
+                    // content is superseded and becomes a prune candidate.
+                    if name == "read" || name == "agentgrep" {
+                        if let Some(path) = extract_read_file_path(input) {
+                            if let Some(&(_newer_msg_idx, _newer_turn_idx)) =
+                                read_tracker.get(&path)
+                            {
+                                // A newer selector-free read of this same path
+                                // exists; this older read is superseded.
+                                if !is_message_protected(messages, msg_idx, config) {
+                                    let result_idx = find_tool_result_index(messages, id);
+                                    let use_chars = content_char_count(&msg.content);
+                                    let result_chars = result_idx
+                                        .and_then(|ri| messages.get(ri))
+                                        .map(|m| content_char_count(&m.content))
+                                        .unwrap_or(0);
+                                    let savings = (use_chars + result_chars) / CHARS_PER_TOKEN;
+
+                                    if savings >= config.min_prune_savings {
+                                        // Target the content-bearing tool result
+                                        // message when found, else the tool use.
+                                        let target_idx = result_idx.unwrap_or(msg_idx);
+                                        let recall_ref = format!("read:{}", target_idx);
+                                        candidates.push(PruneCandidate {
+                                            message_index: target_idx,
+                                            reason: "superseded_read".to_string(),
+                                            recall_ref,
+                                            estimated_token_savings: savings,
+                                        });
+                                    }
+                                }
+                            }
+                            // Selector-free reads (whole-file reads, no line
+                            // window) fully cover older reads of the same path.
+                            if is_selector_free_read(input) {
+                                read_tracker.insert(path, (msg_idx, turn_idx));
+                            }
+                        }
+                    }
+
                     // Create a canonicalized key for duplicate detection
                     let canonical_input = stabilize_tool_input(input);
                     let tool_key = (name.clone(), canonical_input);
@@ -481,15 +524,6 @@ pub fn collect_prune_candidates(
                         }
                     }
                 }
-                ContentBlock::Text { text, .. } => {
-                    // Check for superseded reads in text content
-                    // This is a simplified check - in practice we'd parse the JSON input
-                    // For the MVP, we'll look for read tool patterns in text
-                    if text.contains("read") && text.contains(".rs") {
-                        // Very simplified detection - real implementation would parse tool JSON
-                        // For now, we'll skip this in the MVP and focus on the structured detection above
-                    }
-                }
                 _ => {}
             }
         }
@@ -533,6 +567,53 @@ fn stabilize_tool_input(input: &serde_json::Value) -> String {
     // For simplicity in this implementation, we'll use a basic approach
     // In a full implementation, we'd sort keys and normalize values
     input.to_string()
+}
+
+/// Extract the target file path from a read/agentgrep tool input.
+///
+/// Path normalization: trim whitespace, strip a leading "./", reject empties.
+fn extract_read_file_path(input: &serde_json::Value) -> Option<String> {
+    let raw = input
+        .get("file_path")
+        .or_else(|| input.get("path"))
+        .and_then(|v| v.as_str())?;
+    let normalized = raw.trim();
+    let normalized = normalized
+        .strip_prefix("./")
+        .unwrap_or(normalized)
+        .to_string();
+    if normalized.is_empty() {
+        None
+    } else {
+        Some(normalized)
+    }
+}
+
+/// Whether a read/agentgrep input is "selector-free" — i.e. a whole-file read
+/// with no line window or offset. Only selector-free newer reads fully cover
+/// (supersede) older reads of the same path.
+fn is_selector_free_read(input: &serde_json::Value) -> bool {
+    const SELECTOR_KEYS: [&str; 4] = ["start_line", "end_line", "limit", "offset"];
+    !SELECTOR_KEYS
+        .iter()
+        .any(|key| input.get(key).map(|v| !v.is_null()).unwrap_or(false))
+}
+
+/// Find the index of the message holding the ToolResult for `tool_use_id`.
+fn find_tool_result_index(messages: &[Message], tool_use_id: &str) -> Option<usize> {
+    for (idx, msg) in messages.iter().enumerate() {
+        for block in &msg.content {
+            if let ContentBlock::ToolResult {
+                tool_use_id: id, ..
+            } = block
+            {
+                if id == tool_use_id {
+                    return Some(idx);
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Helper function to check if a tool pair is protected
@@ -600,6 +681,280 @@ fn is_message_protected(
 ) -> bool {
     is_tool_pair_protected(messages, msg_idx, config)
         || is_tool_result_protected(messages, msg_idx, config)
+}
+
+/// [Slice 8] A region of tool-result content eligible to be "shaken" out.
+///
+/// Shaking removes large, re-derivable spans (complete fenced code blocks and
+/// top-level XML elements) from tool output while leaving a short placeholder.
+#[derive(Debug, Clone)]
+pub struct ShakeRegion {
+    /// The exact content of the region within the tool result text.
+    pub content: String,
+    /// Byte range of the region within the tool result text.
+    pub range: std::ops::Range<usize>,
+    /// Estimated token count of the region.
+    pub estimated_tokens: usize,
+    /// Tool use id of the ToolResult block this region was found in.
+    pub tool_use_id: Option<String>,
+}
+
+/// [Slice 8] Configuration for shake behavior.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShakeConfig {
+    /// Tokens protected at the recent tail of the context (never shaken).
+    pub protect_tokens: usize,
+    /// Minimum per-region token savings required (the 400-token scanner floor
+    /// always applies, even when this is 0).
+    pub min_savings: usize,
+    /// Tools whose outputs are never shaken.
+    pub protected_tools: Vec<String>,
+}
+
+impl ShakeConfig {
+    /// Automatic shake during normal compaction: conservative tail protection,
+    /// significant-savings-only, protects skill + recovery tools.
+    pub fn default_auto() -> Self {
+        Self {
+            protect_tokens: 16_000,
+            min_savings: 4_000,
+            protected_tools: vec![
+                "skill".to_string(),
+                "skill_read".to_string(),
+                "artifact_recovery".to_string(),
+            ],
+        }
+    }
+
+    /// Manual (user-triggered) shake: small tail protection, shakes any
+    /// eligible region, protects skill surfaces only.
+    pub fn aggressive_manual() -> Self {
+        Self {
+            protect_tokens: 4_000,
+            min_savings: 0,
+            protected_tools: vec!["skill".to_string(), "skill_read".to_string()],
+        }
+    }
+
+    /// Emergency rescue shake: nothing protected by tail, everything eligible.
+    pub fn rescue() -> Self {
+        Self {
+            protect_tokens: 0,
+            min_savings: 0,
+            protected_tools: vec![
+                "skill".to_string(),
+                "skill_read".to_string(),
+                "artifact_recovery".to_string(),
+            ],
+        }
+    }
+}
+
+/// Minimum size (tokens) for a shake region to be eligible: 400 tokens.
+pub const SHAKE_MIN_REGION_TOKENS: usize = 400;
+
+/// Minimum size (chars) for a shake region to be eligible: 1600 chars.
+pub const SHAKE_MIN_REGION_CHARS: usize = SHAKE_MIN_REGION_TOKENS * CHARS_PER_TOKEN;
+
+/// [Slice 8] Scan tool results for shakeable regions.
+///
+/// Finds complete fenced code blocks (``` ... ```) and top-level XML elements
+/// (`<tag>` ... `</tag>`) inside tool result text that are large enough to be
+/// worth removing. Unterminated blocks are ignored, and regions inside fenced
+/// code blocks are not scanned for XML. Tool outputs in the protected recent
+/// tail or from protected tools are skipped.
+pub fn collect_shake_regions(messages: &[Message], config: &ShakeConfig) -> Vec<ShakeRegion> {
+    let mut regions = Vec::new();
+
+    let protect_tail_chars = config.protect_tokens * CHARS_PER_TOKEN;
+    let mut chars_from_end: usize = messages
+        .iter()
+        .map(|msg| content_char_count(&msg.content))
+        .sum();
+
+    for msg in messages.iter() {
+        chars_from_end = chars_from_end.saturating_sub(content_char_count(&msg.content));
+        // In the protected recent tail: never shake.
+        if chars_from_end < protect_tail_chars {
+            continue;
+        }
+
+        for block in &msg.content {
+            if let ContentBlock::ToolResult {
+                tool_use_id,
+                content,
+                ..
+            } = block
+            {
+                // Never shake protected tool outputs.
+                if let Some(use_idx) = find_tool_use_index(messages, tool_use_id) {
+                    if let Some(use_msg) = messages.get(use_idx) {
+                        let protected = use_msg.content.iter().any(|b| {
+                            matches!(b, ContentBlock::ToolUse { name, .. }
+                                if config.protected_tools.contains(name))
+                        });
+                        if protected {
+                            continue;
+                        }
+                    }
+                }
+                for range in scan_shakeable_spans(content) {
+                    let region_text = &content[range.clone()];
+                    let estimated_tokens = region_text.len() / CHARS_PER_TOKEN;
+                    if estimated_tokens < SHAKE_MIN_REGION_TOKENS {
+                        continue;
+                    }
+                    if config.min_savings > 0 && estimated_tokens < config.min_savings {
+                        continue;
+                    }
+                    regions.push(ShakeRegion {
+                        content: region_text.to_string(),
+                        range,
+                        estimated_tokens,
+                        tool_use_id: Some(tool_use_id.clone()),
+                    });
+                }
+            }
+        }
+    }
+
+    regions
+}
+
+/// Scan `text` for complete shakeable spans: fenced code blocks and top-level
+/// XML elements. Returns byte ranges (start of opening line through end of
+/// closing line). Conservative: unterminated constructs produce no span.
+fn scan_shakeable_spans(text: &str) -> Vec<std::ops::Range<usize>> {
+    let mut spans = Vec::new();
+
+    let mut in_fence = false;
+    let mut fence_start = 0usize;
+    // Stack of open XML tags (name, byte offset of opening line). A stack
+    // handles nesting; only lowercase tag names are recognized.
+    let mut xml_stack: Vec<(String, usize)> = Vec::new();
+
+    let mut offset = 0usize;
+    for line in text.split('\n') {
+        let line_start = offset;
+        let line_end = offset + line.len();
+        offset = line_end + 1; // account for the '\n'
+
+        let trimmed = line.trim();
+
+        if in_fence {
+            if trimmed.starts_with("```") {
+                spans.push(fence_start..line_end);
+                in_fence = false;
+            }
+            continue;
+        }
+
+        if trimmed.starts_with("```") {
+            in_fence = true;
+            fence_start = line_start;
+            continue;
+        }
+
+        // XML detection (lowercase tags only, conservative).
+        let closes_top = matches!(
+            trimmed
+                .strip_prefix("</")
+                .and_then(|s| s.strip_suffix('>')),
+            Some(close_tag) if xml_stack.last().is_some_and(|(t, _)| t == close_tag)
+        );
+        if closes_top {
+            if let Some((_, open_start)) = xml_stack.pop() {
+                if xml_stack.is_empty() {
+                    spans.push(open_start..line_end);
+                }
+            }
+            continue;
+        }
+        if let Some(tag) = parse_xml_open_tag(trimmed) {
+            xml_stack.push((tag, line_start));
+        }
+    }
+
+    spans
+}
+
+/// Parse a standalone `<tag>` line into its tag name, or None. Only simple
+/// lowercase tag names are accepted (no attributes, no self-closing tags).
+fn parse_xml_open_tag(line: &str) -> Option<String> {
+    let inner = line.strip_prefix('<')?.strip_suffix('>')?;
+    if inner.is_empty() || inner.starts_with('/') || inner.ends_with('/') || inner.starts_with('!')
+    {
+        return None;
+    }
+    if inner
+        .chars()
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+    {
+        Some(inner.to_string())
+    } else {
+        None
+    }
+}
+
+/// [Slice 8] Apply shake regions to messages, returning a NEW message vector.
+///
+/// Regions are applied to each tool result in descending offset order so that
+/// earlier ranges in the same text remain valid. Replaced spans are swapped for
+/// a short placeholder noting how many tokens were removed. The input messages
+/// and regions are not modified; unresolvable regions are skipped.
+pub fn apply_shake_regions(messages: &[Message], regions: &[ShakeRegion]) -> Vec<Message> {
+    use std::collections::HashMap as Map;
+
+    // Group regions by tool use id.
+    let mut by_tool: Map<&str, Vec<&ShakeRegion>> = Map::new();
+    for region in regions {
+        if let Some(id) = &region.tool_use_id {
+            by_tool.entry(id.as_str()).or_default().push(region);
+        }
+    }
+
+    if by_tool.is_empty() {
+        return messages.to_vec();
+    }
+
+    let mut result = messages.to_vec();
+    for msg in result.iter_mut() {
+        for block in msg.content.iter_mut() {
+            if let ContentBlock::ToolResult {
+                tool_use_id,
+                content,
+                ..
+            } = block
+            {
+                let Some(regs) = by_tool.get(tool_use_id.as_str()) else {
+                    continue;
+                };
+                // Descending offset order keeps earlier ranges valid.
+                let mut regs = regs.clone();
+                regs.sort_by(|a, b| b.range.start.cmp(&a.range.start));
+                for region in regs {
+                    let start_ok = region.range.start <= content.len()
+                        && content.is_char_boundary(region.range.start);
+                    let end_ok = region.range.end <= content.len()
+                        && content.is_char_boundary(region.range.end);
+                    if !start_ok || !end_ok {
+                        continue;
+                    }
+                    // Only substitute if the target text still matches what was
+                    // scanned (guards against stale regions).
+                    if &content[region.range.clone()] != region.content.as_str() {
+                        continue;
+                    }
+                    let placeholder = format!(
+                        "[shake: {} tokens re-derived out of tool output; re-run or re-read to restore]",
+                        region.estimated_tokens
+                    );
+                    content.replace_range(region.range.clone(), &placeholder);
+                }
+            }
+        }
+    }
+    result
 }
 
 /// [Slice 6] Compute a context projection without mutating the original messages.
@@ -1633,5 +1988,269 @@ mod tests {
                 original_messages[i].content.len()
             );
         }
+    }
+
+    // [Slice 7] Tests for superseded read detection
+    fn read_tool_use(id: &str, path: &str, selector: Option<(&str, u64)>) -> Message {
+        let mut input = serde_json::json!({"file_path": path});
+        if let Some((key, value)) = selector {
+            input[key] = serde_json::json!(value);
+        }
+        Message {
+            role: Role::Assistant,
+            content: vec![ContentBlock::ToolUse {
+                id: id.to_string(),
+                name: "read".to_string(),
+                input,
+                thought_signature: None,
+            }],
+            timestamp: None,
+            tool_duration_ms: None,
+        }
+    }
+
+    fn tool_result_msg(id: &str, content: &str) -> Message {
+        Message {
+            role: Role::User,
+            content: vec![ContentBlock::ToolResult {
+                tool_use_id: id.to_string(),
+                content: content.to_string(),
+                is_error: None,
+            }],
+            timestamp: None,
+            tool_duration_ms: None,
+        }
+    }
+
+    #[test]
+    fn test_superseded_read_marks_older_read_of_same_path() {
+        // Zero-protection config so every message is eligible.
+        let config = ContextProjectionConfig::default();
+        let content_v1 = "fn old() {}".repeat(100);
+        let content_v2 = "fn new() {}".repeat(100);
+        let messages = vec![
+            Message::user("start"),
+            read_tool_use("r1", "src/lib.rs", None),
+            tool_result_msg("r1", &content_v1),
+            read_tool_use("r2", "src/lib.rs", None),
+            tool_result_msg("r2", &content_v2),
+        ];
+
+        let candidates = collect_prune_candidates(&messages, &config, &None);
+        let superseded: Vec<_> = candidates
+            .iter()
+            .filter(|c| c.reason == "superseded_read")
+            .collect();
+        assert_eq!(superseded.len(), 1, "expected one superseded read");
+        // The older read's content-bearing result message (index 2) is the target.
+        assert_eq!(superseded[0].message_index, 2);
+        assert!(superseded[0].estimated_token_savings > 0);
+    }
+
+    #[test]
+    fn test_superseded_read_requires_selector_free_newer_read() {
+        let config = ContextProjectionConfig::default();
+        let big = "x".repeat(2000);
+        let messages = vec![
+            read_tool_use("r1", "src/lib.rs", None),
+            tool_result_msg("r1", &big),
+            // Newer read has a line selector, so it does NOT supersede.
+            read_tool_use("r2", "src/lib.rs", Some(("start_line", 10))),
+            tool_result_msg("r2", &big),
+        ];
+
+        let candidates = collect_prune_candidates(&messages, &config, &None);
+        assert!(
+            candidates.iter().all(|c| c.reason != "superseded_read"),
+            "selector-based newer read must not supersede the older whole-file read"
+        );
+    }
+
+    #[test]
+    fn test_superseded_read_respects_below_min_savings() {
+        let mut config = ContextProjectionConfig::default();
+        config.min_prune_savings = 1_000_000;
+        let messages = vec![
+            read_tool_use("r1", "src/lib.rs", None),
+            tool_result_msg("r1", "small"),
+            read_tool_use("r2", "src/lib.rs", None),
+            tool_result_msg("r2", "small"),
+        ];
+        let candidates = collect_prune_candidates(&messages, &config, &None);
+        assert!(candidates.iter().all(|c| c.reason != "superseded_read"));
+    }
+
+    // [Slice 8] Tests for shake
+    fn shake_result_msg(id: &str, body: String) -> Message {
+        Message {
+            role: Role::User,
+            content: vec![ContentBlock::ToolResult {
+                tool_use_id: id.to_string(),
+                content: body,
+                is_error: None,
+            }],
+            timestamp: None,
+            tool_duration_ms: None,
+        }
+    }
+
+    fn big_fenced_block(fill: &str) -> String {
+        format!("```rust\n{}\n```", fill)
+    }
+
+    #[test]
+    fn test_shake_config_presets() {
+        let auto = ShakeConfig::default_auto();
+        assert_eq!(auto.protect_tokens, 16_000);
+        assert_eq!(auto.min_savings, 4_000);
+        assert!(auto.protected_tools.contains(&"skill".to_string()));
+        assert!(auto.protected_tools.contains(&"skill_read".to_string()));
+        assert!(
+            auto.protected_tools
+                .contains(&"artifact_recovery".to_string())
+        );
+
+        let manual = ShakeConfig::aggressive_manual();
+        assert_eq!(manual.protect_tokens, 4_000);
+        assert_eq!(manual.min_savings, 0);
+        assert!(manual.protected_tools.contains(&"skill".to_string()));
+        assert!(manual.protected_tools.contains(&"skill_read".to_string()));
+        assert!(
+            !manual
+                .protected_tools
+                .contains(&"artifact_recovery".to_string())
+        );
+
+        let rescue = ShakeConfig::rescue();
+        assert_eq!(rescue.protect_tokens, 0);
+        assert_eq!(rescue.min_savings, 0);
+        assert!(
+            rescue
+                .protected_tools
+                .contains(&"artifact_recovery".to_string())
+        );
+    }
+
+    #[test]
+    fn test_shake_detects_fenced_code_block() {
+        let fill = "let x = 1;\n".repeat(200); // >1600 chars
+        let block = big_fenced_block(&fill);
+        let body = format!("header\n{block}\ntrailer");
+        let messages = vec![shake_result_msg("t1", body)];
+
+        let regions = collect_shake_regions(&messages, &ShakeConfig::rescue());
+        assert_eq!(regions.len(), 1);
+        assert_eq!(regions[0].content, block);
+        assert_eq!(regions[0].estimated_tokens, block.len() / CHARS_PER_TOKEN);
+        assert_eq!(regions[0].tool_use_id.as_deref(), Some("t1"));
+        // Byte range must slice exactly the detected block.
+        let ContentBlock::ToolResult { content, .. } = &messages[0].content[0] else {
+            panic!("expected tool result");
+        };
+        assert_eq!(&content[regions[0].range.clone()], &block);
+    }
+
+    #[test]
+    fn test_shake_rejects_unterminated_fenced_block() {
+        let fill = "let x = 1;\n".repeat(200);
+        let body = format!("```rust\n{fill}\n(no closing fence)");
+        let messages = vec![shake_result_msg("t1", body)];
+        let regions = collect_shake_regions(&messages, &ShakeConfig::rescue());
+        assert!(regions.is_empty());
+    }
+
+    #[test]
+    fn test_shake_detects_top_level_xml() {
+        let fill = "<item>data</item>\n".repeat(200);
+        let body = format!("pre\n<output>\n{fill}</output>\npost");
+        let messages = vec![shake_result_msg("t1", body.clone())];
+        let regions = collect_shake_regions(&messages, &ShakeConfig::rescue());
+        assert_eq!(regions.len(), 1);
+        assert!(regions[0].content.starts_with("<output>"));
+        assert!(regions[0].content.ends_with("</output>"));
+        // Byte range must match the content.
+        assert_eq!(&body[regions[0].range.clone()], regions[0].content);
+    }
+
+    #[test]
+    fn test_shake_ignores_uppercase_and_attribute_tags() {
+        let fill = "data\n".repeat(400);
+        let body = format!("<Output>\n{fill}</Output>");
+        let messages = vec![shake_result_msg("t1", body)];
+        let regions = collect_shake_regions(&messages, &ShakeConfig::rescue());
+        assert!(regions.is_empty());
+    }
+
+    #[test]
+    fn test_shake_minimum_size_floor() {
+        let body = big_fenced_block("tiny");
+        let messages = vec![shake_result_msg("t1", body)];
+        let regions = collect_shake_regions(&messages, &ShakeConfig::rescue());
+        assert!(regions.is_empty(), "sub-1600-char blocks are ineligible");
+    }
+
+    #[test]
+    fn test_shake_respects_protected_tail_and_tools() {
+        let fill = "let x = 1;\n".repeat(200);
+        let body = big_fenced_block(&fill);
+        let messages = vec![shake_result_msg("t1", body)];
+
+        // Protected tail: huge protect_tokens keeps everything.
+        let mut cfg = ShakeConfig::rescue();
+        cfg.protect_tokens = 10_000_000;
+        assert!(collect_shake_regions(&messages, &cfg).is_empty());
+
+        // Protected tool: pair the result with a protected tool use.
+        let mut msgs = vec![
+            Message {
+                role: Role::Assistant,
+                content: vec![ContentBlock::ToolUse {
+                    id: "t1".to_string(),
+                    name: "skill".to_string(),
+                    input: serde_json::json!({}),
+                    thought_signature: None,
+                }],
+                timestamp: None,
+                tool_duration_ms: None,
+            },
+            shake_result_msg("t1", big_fenced_block(&fill)),
+        ];
+        assert!(collect_shake_regions(&msgs, &ShakeConfig::rescue()).is_empty());
+        let _ = &mut msgs;
+    }
+
+    #[test]
+    fn test_apply_shake_regions_descending_offsets_non_destructive() {
+        let fill_a = "a".repeat(1700);
+        let fill_b = "b".repeat(1700);
+        let block_a = big_fenced_block(&fill_a);
+        let block_b = big_fenced_block(&fill_b);
+        let body = format!("intro\n{block_a}\nmiddle\n{block_b}\noutro");
+        let content_before = body.clone();
+        let messages = vec![shake_result_msg("t1", body)];
+
+        let regions = collect_shake_regions(&messages, &ShakeConfig::rescue());
+        assert_eq!(regions.len(), 2);
+
+        let shaken = apply_shake_regions(&messages, &regions);
+        let ContentBlock::ToolResult { content, .. } = &shaken[0].content[0] else {
+            panic!("expected tool result");
+        };
+        assert!(content.contains("intro"));
+        assert!(content.contains("middle"));
+        assert!(content.contains("outro"));
+        assert!(content.contains("[shake:"));
+        assert!(!content.contains(&fill_a));
+        assert!(!content.contains(&fill_b));
+        assert_eq!(content.matches("[shake:").count(), 2);
+
+        // Original messages untouched (non-destructive).
+        let ContentBlock::ToolResult {
+            content: original, ..
+        } = &messages[0].content[0]
+        else {
+            panic!("expected tool result");
+        };
+        assert_eq!(*original, content_before);
     }
 }
